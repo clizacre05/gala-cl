@@ -35,7 +35,7 @@
       measurementId: "G-E2PHMZHXVZ"
     };
 
-    const ADMIN_EMAIL = ""; // Pon aquí tu correo de admin si quieres entrar directo
+    const ADMIN_EMAIL = "";
     const DEV_PIN = "2005";
     const MEMBERS = [
       "Litos", "David", "Baggio", "Yoryo", "Lomcas", "Choorly",
@@ -75,10 +75,26 @@
       }[m]));
     }
 
+    function normalizeNominees(cat) {
+      const raw = cat?.nominees || cat?.candidates || [];
+      if (!Array.isArray(raw)) return [];
+      return raw
+        .map((n, idx) => {
+          if (typeof n === "string") return { id: String(idx), name: n.trim(), reason: "" };
+          if (n && typeof n === "object") {
+            return {
+              id: n.id || String(idx),
+              name: String(n.name || n.title || n.label || "").trim(),
+              reason: String(n.reason || n.desc || "").trim()
+            };
+          }
+          return null;
+        })
+        .filter(n => n && n.name);
+    }
+
     function stopListeners() {
-      unsubs.forEach(fn => {
-        try { fn(); } catch (_) {}
-      });
+      unsubs.forEach(fn => { try { fn(); } catch (_) {} });
       unsubs = [];
     }
 
@@ -126,7 +142,7 @@
     function computeRanking(cat) {
       const scores = new Map();
       const firsts = new Map();
-      (cat.nominees || []).forEach(n => {
+      normalizeNominees(cat).forEach(n => {
         scores.set(n.name, 0);
         firsts.set(n.name, 0);
       });
@@ -342,8 +358,9 @@
         return;
       }
       view.innerHTML = `<div class="space-y-4">` + voteCats.map(cat => {
+        const nominees = normalizeNominees(cat);
         const myVote = state.votes.find(v => v.catId === cat.id && v.voter === state.user.uid) || {};
-        const opts = (cat.nominees || []).map(n => `<option value="${esc(n.name)}">${esc(n.name)}</option>`).join("");
+        const opts = nominees.map(n => `<option value="${esc(n.name)}">${esc(n.name)}</option>`).join("");
         return `
           <form data-vote-form="${cat.id}" class="bg-zinc-900 border gold-border rounded-2xl p-5 space-y-4">
             <div class="flex items-center justify-between gap-2">
@@ -353,30 +370,48 @@
               </div>
               <span class="text-xs px-2.5 py-1 rounded-full bg-zinc-800 text-emerald-300">4 / 2 / 1 pts</span>
             </div>
-            <div class="grid md:grid-cols-3 gap-3">
-              <label class="text-xs text-zinc-400 space-y-1">
-                <span>1º puesto (4 pts)</span>
-                <select name="p1" required class="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-white">
-                  <option value="">Elige...</option>${opts}
-                </select>
-              </label>
-              <label class="text-xs text-zinc-400 space-y-1">
-                <span>2º puesto (2 pts)</span>
-                <select name="p2" required class="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-white">
-                  <option value="">Elige...</option>${opts}
-                </select>
-              </label>
-              <label class="text-xs text-zinc-400 space-y-1">
-                <span>3º puesto (1 pt)</span>
-                <select name="p3" required class="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-white">
-                  <option value="">Elige...</option>${opts}
-                </select>
-              </label>
-            </div>
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="text-xs text-zinc-400">${myVote.p1 ? `Tu voto: 1º ${esc(myVote.p1)}, 2º ${esc(myVote.p2)}, 3º ${esc(myVote.p3)}` : "Aún no has votado"}</span>
-              <button class="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold px-4 py-2 rounded-lg text-sm">Guardar voto</button>
-            </div>
+
+            ${nominees.length ? `
+              <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                ${nominees.map(n => `
+                  <div class="bg-zinc-950/90 border border-zinc-800 rounded-xl p-3">
+                    <p class="text-sm font-semibold text-zinc-100">${esc(n.name)}</p>
+                    ${n.reason ? `<p class="text-xs text-zinc-400 mt-1">${esc(n.reason)}</p>` : ""}
+                  </div>
+                `).join("")}
+              </div>
+            ` : ""}
+
+            ${nominees.length < 3 ? `
+              <p class="text-xs text-amber-300 bg-amber-950/40 border border-amber-700/40 rounded-lg px-3 py-2">
+                Esta categoría tiene ${nominees.length} nominado(s). Añade al menos 3 desde Desarrollador para poder votar.
+              </p>
+            ` : `
+              <div class="grid md:grid-cols-3 gap-3 pt-1">
+                <label class="text-xs text-zinc-400 space-y-1">
+                  <span>1º puesto (4 pts)</span>
+                  <select name="p1" required class="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-white">
+                    <option value="">Elige...</option>${opts}
+                  </select>
+                </label>
+                <label class="text-xs text-zinc-400 space-y-1">
+                  <span>2º puesto (2 pts)</span>
+                  <select name="p2" required class="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-white">
+                    <option value="">Elige...</option>${opts}
+                  </select>
+                </label>
+                <label class="text-xs text-zinc-400 space-y-1">
+                  <span>3º puesto (1 pt)</span>
+                  <select name="p3" required class="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-white">
+                    <option value="">Elige...</option>${opts}
+                  </select>
+                </label>
+              </div>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-xs text-zinc-400">${myVote.p1 ? `Tu voto: 1º ${esc(myVote.p1)}, 2º ${esc(myVote.p2)}, 3º ${esc(myVote.p3)}` : "Aún no has votado"}</span>
+                <button class="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold px-4 py-2 rounded-lg text-sm">Guardar voto</button>
+              </div>
+            `}
           </form>
         `;
       }).join("") + `</div>`;
@@ -384,7 +419,11 @@
       view.querySelectorAll("[data-vote-form]").forEach(form => {
         const catId = form.dataset.voteForm;
         const myVote = state.votes.find(v => v.catId === catId && v.voter === state.user.uid);
-        if (myVote) { form.p1.value = myVote.p1; form.p2.value = myVote.p2; form.p3.value = myVote.p3; }
+        if (myVote && form.p1) {
+          form.p1.value = myVote.p1 || "";
+          form.p2.value = myVote.p2 || "";
+          form.p3.value = myVote.p3 || "";
+        }
         form.onsubmit = async (e) => {
           e.preventDefault();
           const { p1, p2, p3 } = form;
@@ -455,40 +494,43 @@
             <button class="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold px-4 py-2 rounded-lg">Crear categoría</button>
           </form>
 
-          ${state.categories.map(cat => `
-            <div class="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 space-y-4">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 class="text-lg font-bold gold-text">${esc(cat.name)}</h3>
-                  <p class="text-xs text-zinc-400">${state.votes.filter(v => v.catId === cat.id).length} votos registrados</p>
+          ${state.categories.map(cat => {
+            const nominees = normalizeNominees(cat);
+            return `
+              <div class="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 class="text-lg font-bold gold-text">${esc(cat.name)}</h3>
+                    <p class="text-xs text-zinc-400">${nominees.length} nominados · ${state.votes.filter(v => v.catId === cat.id).length} votos registrados</p>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <select data-phase="${cat.id}" class="bg-zinc-950 border border-zinc-700 rounded-lg px-2 py-1.5 text-sm">
+                      <option value="votacion" ${cat.phase === "votacion" ? "selected" : ""}>Votación abierta</option>
+                      <option value="cerrada" ${cat.phase === "cerrada" ? "selected" : ""}>Votación cerrada</option>
+                      <option value="oculta" ${cat.phase === "oculta" ? "selected" : ""}>Oculta</option>
+                    </select>
+                    <button data-entrega="${cat.id}" class="bg-amber-500 text-zinc-950 font-semibold px-3 py-1.5 rounded-lg text-sm">Lanzar Entrega</button>
+                    <button data-del-cat="${cat.id}" class="bg-red-950 text-red-300 border border-red-800 px-3 py-1.5 rounded-lg text-sm">Borrar</button>
+                  </div>
                 </div>
-                <div class="flex flex-wrap items-center gap-2">
-                  <select data-phase="${cat.id}" class="bg-zinc-950 border border-zinc-700 rounded-lg px-2 py-1.5 text-sm">
-                    <option value="votacion" ${cat.phase === "votacion" ? "selected" : ""}>Votación abierta</option>
-                    <option value="cerrada" ${cat.phase === "cerrada" ? "selected" : ""}>Votación cerrada</option>
-                    <option value="oculta" ${cat.phase === "oculta" ? "selected" : ""}>Oculta</option>
-                  </select>
-                  <button data-entrega="${cat.id}" class="bg-amber-500 text-zinc-950 font-semibold px-3 py-1.5 rounded-lg text-sm">Lanzar Entrega</button>
-                  <button data-del-cat="${cat.id}" class="bg-red-950 text-red-300 border border-red-800 px-3 py-1.5 rounded-lg text-sm">Borrar</button>
+
+                <form data-add-nom="${cat.id}" class="flex flex-wrap gap-2">
+                  <input name="name" required placeholder="Añadir candidato" class="bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-1.5 text-sm" />
+                  <input name="reason" placeholder="Motivo (opcional)" class="bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-1.5 text-sm" />
+                  <button class="bg-zinc-800 hover:bg-zinc-700 px-3 py-1.5 rounded-lg text-sm">Añadir</button>
+                </form>
+
+                <div class="flex flex-wrap gap-2">
+                  ${nominees.map(n => `
+                    <span class="inline-flex items-center gap-2 bg-zinc-950 border border-zinc-800 rounded-full px-3 py-1 text-xs">
+                      <strong>${esc(n.name)}</strong>${n.reason ? `<span class="text-zinc-400">· ${esc(n.reason)}</span>` : ""}
+                      <button data-del-nom="${cat.id}|${n.id}" class="text-red-400 hover:text-red-200">✕</button>
+                    </span>
+                  `).join("")}
                 </div>
               </div>
-
-              <form data-add-nom="${cat.id}" class="flex flex-wrap gap-2">
-                <input name="name" required placeholder="Añadir candidato" class="bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-1.5 text-sm" />
-                <input name="reason" placeholder="Motivo (opcional)" class="bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-1.5 text-sm" />
-                <button class="bg-zinc-800 hover:bg-zinc-700 px-3 py-1.5 rounded-lg text-sm">Añadir</button>
-              </form>
-
-              <div class="flex flex-wrap gap-2">
-                ${(cat.nominees || []).map(n => `
-                  <span class="inline-flex items-center gap-2 bg-zinc-950 border border-zinc-800 rounded-full px-3 py-1 text-xs">
-                    ${esc(n.name)}
-                    <button data-del-nom="${cat.id}|${n.id}" class="text-red-400 hover:text-red-200">✕</button>
-                  </span>
-                `).join("")}
-              </div>
-            </div>
-          `).join("")}
+            `;
+          }).join("")}
         </div>
       `;
 
@@ -520,7 +562,7 @@
           e.preventDefault();
           const catId = form.dataset.addNom;
           const cat = state.categories.find(c => c.id === catId);
-          const nominees = [...(cat.nominees || []), {
+          const nominees = [...normalizeNominees(cat), {
             id: crypto.randomUUID(),
             name: form.name.value.trim(),
             reason: form.reason.value.trim()
@@ -533,7 +575,7 @@
         btn.onclick = async () => {
           const [catId, nomId] = btn.dataset.delNom.split("|");
           const cat = state.categories.find(c => c.id === catId);
-          const nominees = (cat.nominees || []).filter(n => n.id !== nomId);
+          const nominees = normalizeNominees(cat).filter(n => n.id !== nomId);
           await setDoc(doc(db, "categories", catId), { nominees }, { merge: true });
         };
       });
