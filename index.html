@@ -12,7 +12,23 @@
   </style>
 </head>
 <body class="min-h-screen">
-  <div id="app" class="max-w-5xl mx-auto p-4 md:p-8 space-y-6"></div>
+  <div id="app" class="max-w-5xl mx-auto p-4 md:p-8 space-y-6">
+    <p class="text-center text-zinc-400 mt-16">Cargando Gala Balón de Oro CLC...</p>
+  </div>
+
+  <script>
+    window.addEventListener("error", (e) => {
+      const app = document.getElementById("app");
+      if (app && !app.dataset.booted) {
+        app.innerHTML = `
+          <div class="max-w-lg mx-auto mt-16 bg-red-950/60 border border-red-700 rounded-2xl p-6 space-y-2">
+            <h2 class="font-bold text-red-300">Error al cargar la web</h2>
+            <p class="text-xs text-red-100 break-words">${String(e.message || e)}</p>
+          </div>
+        `;
+      }
+    });
+  </script>
 
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
@@ -175,150 +191,559 @@
 
     function render() {
       const root = document.getElementById("app");
+      root.dataset.booted = "1";
 
-      if (!state.user) {
-        root.innerHTML = `
-          <div class="max-w-md mx-auto mt-16 bg-zinc-900 border gold-border rounded-2xl p-6 space-y-4">
-            <h1 class="text-3xl font-bold gold-text text-center">Gala Balón de Oro CLC</h1>
-            <p class="text-sm text-zinc-400 text-center">
-              ${state.authMode === "login" ? "Inicia sesión con tu cuenta" : "Regístrate y elige quién eres de los 18"}
-            </p>
-            ${state.authError ? `<p class="text-sm text-red-400 bg-red-950/50 p-2.5 rounded-lg">${esc(state.authError)}</p>` : ""}
-            <form id="authForm" class="space-y-3">
-              ${state.authMode === "register" ? `
-                <select id="memberName" required class="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-white">
-                  <option value="">¿Quién eres? (Elige de los 18)</option>
-                  ${MEMBERS.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join("")}
-                </select>
-              ` : ""}
-              <input id="email" type="email" required placeholder="Correo electrónico"
-                class="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2" />
-              <input id="password" type="password" required minlength="6" placeholder="Contraseña (mín. 6 caracteres)"
-                class="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2" />
-              <button ${state.saving ? "disabled" : ""} class="w-full bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-zinc-950 font-semibold py-2.5 rounded-lg">
-                ${state.saving ? "Cargando..." : (state.authMode === "login" ? "Entrar" : "Crear cuenta")}
+      try {
+        if (!state.user) {
+          root.innerHTML = `
+            <div class="max-w-md mx-auto mt-16 bg-zinc-900 border gold-border rounded-2xl p-6 space-y-4">
+              <h1 class="text-3xl font-bold gold-text text-center">Gala Balón de Oro CLC</h1>
+              <p class="text-sm text-zinc-400 text-center">
+                ${state.authMode === "login" ? "Inicia sesión con tu cuenta" : "Regístrate y elige quién eres de los 18"}
+              </p>
+              ${state.authError ? `<p class="text-sm text-red-400 bg-red-950/50 p-2.5 rounded-lg">${esc(state.authError)}</p>` : ""}
+              <form id="authForm" class="space-y-3">
+                ${state.authMode === "register" ? `
+                  <select id="memberName" required class="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-white">
+                    <option value="">¿Quién eres? (Elige de los 18)</option>
+                    ${MEMBERS.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join("")}
+                  </select>
+                ` : ""}
+                <input id="email" type="email" required placeholder="Correo electrónico"
+                  class="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2" />
+                <input id="password" type="password" required minlength="6" placeholder="Contraseña (mín. 6 caracteres)"
+                  class="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2" />
+                <button ${state.saving ? "disabled" : ""} class="w-full bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-zinc-950 font-semibold py-2.5 rounded-lg">
+                  ${state.saving ? "Cargando..." : (state.authMode === "login" ? "Entrar" : "Crear cuenta")}
+                </button>
+              </form>
+              <button id="toggleAuth" class="w-full text-xs text-zinc-400 hover:text-zinc-200 underline">
+                ${state.authMode === "login" ? "¿No tienes cuenta? Regístrate" : "¿Ya tienes cuenta? Inicia sesión"}
               </button>
-            </form>
-            <button id="toggleAuth" class="w-full text-xs text-zinc-400 hover:text-zinc-200 underline">
-              ${state.authMode === "login" ? "¿No tienes cuenta? Regístrate" : "¿Ya tienes cuenta? Inicia sesión"}
-            </button>
+            </div>
+          `;
+          document.getElementById("authForm").onsubmit = async (e) => {
+            e.preventDefault();
+            const email = document.getElementById("email").value.trim();
+            const pass = document.getElementById("password").value;
+            const memberEl = document.getElementById("memberName");
+            const name = memberEl ? memberEl.value : "";
+
+            if (state.authMode === "register" && !name) {
+              state.authError = "Selecciona quién eres de los 18.";
+              render();
+              return;
+            }
+
+            state.authError = "";
+            state.saving = true;
+            render();
+            try {
+              if (state.authMode === "login") {
+                await signInWithEmailAndPassword(auth, email, pass);
+              } else {
+                const cred = await createUserWithEmailAndPassword(auth, email, pass);
+                const profileData = { name, email };
+                try {
+                  await setDoc(doc(db, "profiles", cred.user.uid), profileData);
+                } catch (profileErr) {
+                  state.appError = "Cuenta creada, pero no se pudo guardar el perfil: " + profileErr.message;
+                }
+                state.myProfile = { id: cred.user.uid, ...profileData };
+              }
+            } catch (err) {
+              state.authError = friendlyAuthError(err);
+            } finally {
+              state.saving = false;
+              render();
+            }
+          };
+          document.getElementById("toggleAuth").onclick = () => {
+            state.authMode = state.authMode === "login" ? "register" : "login";
+            state.authError = "";
+            render();
+          };
+          return;
+        }
+
+        if (!state.profileChecked && !state.myProfile) {
+          root.innerHTML = `<p class="text-center text-zinc-400 mt-20">Cargando tu perfil...</p>`;
+          return;
+        }
+
+        if (!state.myProfile && !state.devUnlocked) {
+          const taken = new Set(
+            state.profiles
+              .filter(p => p.id !== state.user.uid)
+              .map(p => (p.name || "").toLowerCase())
+          );
+          root.innerHTML = `
+            <div class="max-w-md mx-auto mt-16 bg-zinc-900 border gold-border rounded-2xl p-6 space-y-4">
+              <h2 class="text-xl font-bold gold-text text-center">Identifícate en el grupo</h2>
+              <p class="text-sm text-zinc-400 text-center">Selecciona quién eres de los 18 integrantes.</p>
+              ${state.authError ? `<p class="text-sm text-red-400 bg-red-950/50 p-2.5 rounded-lg">${esc(state.authError)}</p>` : ""}
+              <form id="profileForm" class="space-y-3">
+                <select id="pickMember" required class="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-white">
+                  <option value="">Elige tu nombre...</option>
+                  ${MEMBERS.map(m => `
+                    <option value="${esc(m)}" ${taken.has(m.toLowerCase()) ? "disabled" : ""}>
+                      ${esc(m)}${taken.has(m.toLowerCase()) ? " (ya ocupado)" : ""}
+                    </option>
+                  `).join("")}
+                </select>
+                <button ${state.saving ? "disabled" : ""} class="w-full bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-zinc-950 font-semibold py-2.5 rounded-lg">
+                  ${state.saving ? "Guardando..." : "Guardar"}
+                </button>
+              </form>
+              <button id="logoutProfile" class="w-full text-xs text-zinc-400 hover:text-zinc-200 underline">Cerrar sesión</button>
+            </div>
+          `;
+          document.getElementById("profileForm").onsubmit = async (e) => {
+            e.preventDefault();
+            const name = document.getElementById("pickMember").value;
+            if (!name) return;
+            state.authError = "";
+            state.saving = true;
+            render();
+            try {
+              const profileData = { name, email: state.user.email };
+              await setDoc(doc(db, "profiles", state.user.uid), profileData);
+              state.myProfile = { id: state.user.uid, ...profileData };
+            } catch (err) {
+              state.authError = err.message;
+            } finally {
+              state.saving = false;
+              render();
+            }
+          };
+          document.getElementById("logoutProfile").onclick = () => signOut(auth);
+          return;
+        }
+
+        if (state.presentation) {
+          renderPresentation(root);
+          return;
+        }
+
+        root.innerHTML = `
+          ${state.appError ? `
+            <div class="bg-red-950/70 border border-red-700 text-red-200 text-xs rounded-xl px-4 py-2.5 flex items-center justify-between">
+              <span>${esc(state.appError)}</span>
+              <button id="clearErr" class="underline ml-3">Cerrar</button>
+            </div>
+          ` : ""}
+          <header class="flex flex-wrap items-center justify-between gap-3 border-b gold-border pb-4">
+            <div>
+              <h1 class="text-2xl font-bold gold-text">Gala Balón de Oro CLC</h1>
+              <p class="text-xs text-zinc-400">${state.myProfile ? esc(state.myProfile.name) + " · " : ""}${esc(state.user.email)}</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button data-tab="votacion" class="px-3 py-1.5 rounded-lg text-sm ${state.tab === "votacion" ? "bg-amber-500 text-zinc-950 font-semibold" : "bg-zinc-800"}">Votación</button>
+              <button data-tab="entrega" class="px-3 py-1.5 rounded-lg text-sm ${state.tab === "entrega" ? "bg-amber-500 text-zinc-950 font-semibold" : "bg-zinc-800"}">Entrega de premios</button>
+              <button id="devBtn" class="px-3 py-1.5 rounded-lg text-sm ${state.tab === "dev" ? "bg-amber-500 text-zinc-950 font-semibold" : "bg-zinc-800 border border-zinc-700"}">Desarrollador</button>
+              <button id="logoutBtn" class="px-3 py-1.5 rounded-lg text-sm bg-zinc-900 border border-zinc-700 text-zinc-300">Salir</button>
+            </div>
+          </header>
+          <main id="view"></main>
+
+          ${state.showPinModal ? `
+            <div class="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-50">
+              <div class="bg-zinc-900 border gold-border rounded-2xl p-6 w-full max-w-xs space-y-4">
+                <h3 class="text-lg font-bold gold-text text-center">Acceso Desarrollador</h3>
+                ${state.pinError ? `<p class="text-xs text-red-400 text-center">${esc(state.pinError)}</p>` : ""}
+                <form id="pinForm" class="space-y-3">
+                  <input id="pinInput" type="password" required placeholder="Clave" class="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-center" />
+                  <div class="flex gap-2">
+                    <button type="button" id="cancelPin" class="flex-1 bg-zinc-800 py-2 rounded-lg text-sm">Cancelar</button>
+                    <button type="submit" class="flex-1 bg-amber-500 text-zinc-950 font-semibold py-2 rounded-lg text-sm">Entrar</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          ` : ""}
+        `;
+
+        const clearErr = document.getElementById("clearErr");
+        if (clearErr) clearErr.onclick = () => { state.appError = ""; render(); };
+
+        root.querySelectorAll("[data-tab]").forEach(btn => {
+          btn.onclick = () => { state.tab = btn.dataset.tab; render(); };
+        });
+        document.getElementById("devBtn").onclick = () => {
+          if (state.isAdmin || state.devUnlocked) { state.tab = "dev"; render(); return; }
+          state.showPinModal = true; state.pinError = ""; render();
+        };
+        document.getElementById("logoutBtn").onclick = () => signOut(auth);
+
+        if (state.showPinModal) {
+          document.getElementById("cancelPin").onclick = () => { state.showPinModal = false; render(); };
+          document.getElementById("pinForm").onsubmit = (e) => {
+            e.preventDefault();
+            if (document.getElementById("pinInput").value === DEV_PIN) {
+              state.devUnlocked = true; state.showPinModal = false; state.tab = "dev";
+            } else {
+              state.pinError = "Clave incorrecta";
+            }
+            render();
+          };
+        }
+
+        const view = document.getElementById("view");
+        if (state.tab === "votacion") renderVotacion(view);
+        if (state.tab === "entrega") renderEntregaTab(view);
+        if (state.tab === "dev") renderDev(view);
+      } catch (err) {
+        root.innerHTML = `
+          <div class="max-w-lg mx-auto mt-16 bg-red-950/60 border border-red-700 rounded-2xl p-6 space-y-2">
+            <h2 class="font-bold text-red-300">Error de interfaz</h2>
+            <p class="text-xs text-red-100 break-words">${esc(err?.message || err)}</p>
           </div>
         `;
-        document.getElementById("authForm").onsubmit = async (e) => {
-          e.preventDefault();
-          const email = document.getElementById("email").value.trim();
-          const pass = document.getElementById("password").value;
-          const memberEl = document.getElementById("memberName");
-          const name = memberEl ? memberEl.value : "";
+      }
+    }
 
-          if (state.authMode === "register" && !name) {
-            state.authError = "Selecciona quién eres de los 18.";
-            render();
+    function renderVotacion(view) {
+      const voteCats = state.categories.filter(c => c.phase === "votacion");
+      if (!voteCats.length) {
+        view.innerHTML = `<p class="text-zinc-400 text-center py-12">No hay categorías abiertas para votación ahora mismo.</p>`;
+        return;
+      }
+      view.innerHTML = `<div class="space-y-4">` + voteCats.map(cat => {
+        const nominees = normalizeNominees(cat);
+        const myVote = state.votes.find(v => v.catId === cat.id && v.voter === state.user.uid) || {};
+        const opts = nominees.map(n => `<option value="${esc(n.name)}">${esc(n.name)}</option>`).join("");
+        return `
+          <form data-vote-form="${cat.id}" class="bg-zinc-900 border gold-border rounded-2xl p-5 space-y-4">
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <h2 class="text-xl font-bold gold-text">${esc(cat.name)}</h2>
+                ${cat.desc ? `<p class="text-xs text-zinc-400">${esc(cat.desc)}</p>` : ""}
+              </div>
+              <span class="text-xs px-2.5 py-1 rounded-full bg-zinc-800 text-emerald-300">4 / 2 / 1 pts</span>
+            </div>
+
+            ${nominees.length ? `
+              <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                ${nominees.map(n => `
+                  <div class="bg-zinc-950/90 border border-zinc-800 rounded-xl p-3">
+                    <p class="text-sm font-semibold text-zinc-100">${esc(n.name)}</p>
+                    ${n.reason ? `<p class="text-xs text-zinc-400 mt-1">${esc(n.reason)}</p>` : ""}
+                  </div>
+                `).join("")}
+              </div>
+            ` : ""}
+
+            ${nominees.length < 3 ? `
+              <p class="text-xs text-amber-300 bg-amber-950/40 border border-amber-700/40 rounded-lg px-3 py-2">
+                Esta categoría tiene ${nominees.length} nominado(s). Añade al menos 3 desde Desarrollador para poder votar.
+              </p>
+            ` : `
+              <div class="grid md:grid-cols-3 gap-3 pt-1">
+                <label class="text-xs text-zinc-400 space-y-1">
+                  <span>1º puesto (4 pts)</span>
+                  <select name="p1" required class="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-white">
+                    <option value="">Elige...</option>${opts}
+                  </select>
+                </label>
+                <label class="text-xs text-zinc-400 space-y-1">
+                  <span>2º puesto (2 pts)</span>
+                  <select name="p2" required class="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-white">
+                    <option value="">Elige...</option>${opts}
+                  </select>
+                </label>
+                <label class="text-xs text-zinc-400 space-y-1">
+                  <span>3º puesto (1 pt)</span>
+                  <select name="p3" required class="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-white">
+                    <option value="">Elige...</option>${opts}
+                  </select>
+                </label>
+              </div>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-xs text-zinc-400">${myVote.p1 ? `Tu voto: 1º ${esc(myVote.p1)}, 2º ${esc(myVote.p2)}, 3º ${esc(myVote.p3)}` : "Aún no has votado"}</span>
+                <button class="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold px-4 py-2 rounded-lg text-sm">Guardar voto</button>
+              </div>
+            `}
+          </form>
+        `;
+      }).join("") + `</div>`;
+
+      view.querySelectorAll("[data-vote-form]").forEach(form => {
+        const catId = form.dataset.voteForm;
+        const myVote = state.votes.find(v => v.catId === catId && v.voter === state.user.uid);
+        if (myVote && form.p1) {
+          form.p1.value = myVote.p1 || "";
+          form.p2.value = myVote.p2 || "";
+          form.p3.value = myVote.p3 || "";
+        }
+        form.onsubmit = async (e) => {
+          e.preventDefault();
+          const { p1, p2, p3 } = form;
+          if (new Set([p1.value, p2.value, p3.value]).size < 3) {
+            alert("Elige 3 candidatos distintos.");
             return;
           }
-
-          state.authError = "";
-          state.saving = true;
-          render();
-          try {
-            if (state.authMode === "login") {
-              await signInWithEmailAndPassword(auth, email, pass);
-            } else {
-              const cred = await createUserWithEmailAndPassword(auth, email, pass);
-              const profileData = { name, email };
-              try {
-                await setDoc(doc(db, "profiles", cred.user.uid), profileData);
-              } catch (profileErr) {
-                state.appError = "Cuenta creada, pero no se pudo guardar el perfil: " + profileErr.message;
-              }
-              state.myProfile = { id: cred.user.uid, ...profileData };
-            }
-          } catch (err) {
-            state.authError = friendlyAuthError(err);
-          } finally {
-            state.saving = false;
-            render();
-          }
+          await setDoc(doc(db, "votes", `${catId}_${state.user.uid}`), {
+            catId, voter: state.user.uid, p1: p1.value, p2: p2.value, p3: p3.value
+          });
+          alert("Voto guardado.");
         };
-        document.getElementById("toggleAuth").onclick = () => {
-          state.authMode = state.authMode === "login" ? "register" : "login";
-          state.authError = "";
-          render();
-        };
-        return;
-      }
+      });
+    }
 
-      if (!state.profileChecked && !state.myProfile) {
-        root.innerHTML = `<p class="text-center text-zinc-400 mt-20">Cargando tu perfil...</p>`;
-        return;
-      }
-
-      if (!state.myProfile && !state.devUnlocked) {
-        const taken = new Set(
-          state.profiles
-            .filter(p => p.id !== state.user.uid)
-            .map(p => (p.name || "").toLowerCase())
-        );
-        root.innerHTML = `
-          <div class="max-w-md mx-auto mt-16 bg-zinc-900 border gold-border rounded-2xl p-6 space-y-4">
-            <h2 class="text-xl font-bold gold-text text-center">Identifícate en el grupo</h2>
-            <p class="text-sm text-zinc-400 text-center">Selecciona quién eres de los 18 integrantes.</p>
-            ${state.authError ? `<p class="text-sm text-red-400 bg-red-950/50 p-2.5 rounded-lg">${esc(state.authError)}</p>` : ""}
-            <form id="profileForm" class="space-y-3">
-              <select id="pickMember" required class="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-white">
-                <option value="">Elige tu nombre...</option>
-                ${MEMBERS.map(m => `
-                  <option value="${esc(m)}" ${taken.has(m.toLowerCase()) ? "disabled" : ""}>
-                    ${esc(m)}${taken.has(m.toLowerCase()) ? " (ya ocupado)" : ""}
-                  </option>
-                `).join("")}
-              </select>
-              <button ${state.saving ? "disabled" : ""} class="w-full bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-zinc-950 font-semibold py-2.5 rounded-lg">
-                ${state.saving ? "Guardando..." : "Guardar"}
-              </button>
-            </form>
-            <button id="logoutProfile" class="w-full text-xs text-zinc-400 hover:text-zinc-200 underline">Cerrar sesión</button>
+    function renderEntregaTab(view) {
+      if (!state.settings.entregaOpen && !state.isAdmin && !state.devUnlocked) {
+        view.innerHTML = `
+          <div class="bg-zinc-900 border gold-border rounded-2xl p-12 text-center space-y-3">
+            <p class="text-4xl">🔒</p>
+            <h2 class="text-2xl font-bold gold-text">Entrega de premios cerrada</h2>
+            <p class="text-sm text-zinc-400">Se abrirá desde el panel de desarrollador cuando comience la gala.</p>
           </div>
         `;
-        document.getElementById("profileForm").onsubmit = async (e) => {
-          e.preventDefault();
-          const name = document.getElementById("pickMember").value;
-          if (!name) return;
-          state.authError = "";
-          state.saving = true;
-          render();
-          try {
-            const profileData = { name, email: state.user.email };
-            await setDoc(doc(db, "profiles", state.user.uid), profileData);
-            state.myProfile = { id: state.user.uid, ...profileData };
-          } catch (err) {
-            state.authError = err.message;
-          } finally {
-            state.saving = false;
-            render();
-          }
-        };
-        document.getElementById("logoutProfile").onclick = () => signOut(auth);
         return;
       }
+      const visibleCats = state.categories.filter(c => c.phase !== "oculta");
+      if (!visibleCats.length) {
+        view.innerHTML = `<p class="text-zinc-400 text-center py-12">No hay premios publicados todavía.</p>`;
+        return;
+      }
+      view.innerHTML = `
+        <div class="grid sm:grid-cols-2 gap-4">
+          ${visibleCats.map(cat => `
+            <div class="bg-zinc-900 border gold-border rounded-2xl p-5 flex flex-col justify-between gap-4">
+              <div>
+                <h3 class="text-xl font-bold gold-text">${esc(cat.name)}</h3>
+                ${cat.desc ? `<p class="text-xs text-zinc-400 mt-1">${esc(cat.desc)}</p>` : ""}
+              </div>
+              <button data-open-pres="${cat.id}" class="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold py-2 rounded-lg text-sm">
+                Ver entrega
+              </button>
+            </div>
+          `).join("")}
+        </div>
+      `;
+      view.querySelectorAll("[data-open-pres]").forEach(btn => {
+        btn.onclick = () => { state.presentation = { catId: btn.dataset.openPres, step: "rest" }; render(); };
+      });
+    }
 
-      if (state.presentation) {
-        renderPresentation(root);
-        return;
-      }
+    function renderDev(view) {
+      view.innerHTML = `
+        <div class="space-y-6">
+          <div class="bg-zinc-900 border gold-border rounded-2xl p-5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-lg font-bold gold-text">Estado de la Entrega de premios</h2>
+              <p class="text-xs text-zinc-400">${state.settings.entregaOpen ? "Ahora mismo ABIERTA para todos." : "Ahora mismo CERRADA (con candado)."}</p>
+            </div>
+            <button id="toggleEntregaBtn" class="px-4 py-2 rounded-lg font-semibold text-sm ${state.settings.entregaOpen ? "bg-red-900 text-red-200" : "bg-emerald-600 text-white"}">
+              ${state.settings.entregaOpen ? "Cerrar Entrega" : "Abrir Entrega de premios"}
+            </button>
+          </div>
+
+          <form id="newCatForm" class="bg-zinc-900 border gold-border rounded-2xl p-5 grid md:grid-cols-3 gap-3">
+            <input name="name" required placeholder="Nombre de la categoría" class="bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2" />
+            <input name="desc" placeholder="Descripción (opcional)" class="bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2" />
+            <button class="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold px-4 py-2 rounded-lg">Crear categoría</button>
+          </form>
+
+          ${state.categories.map(cat => {
+            const nominees = normalizeNominees(cat);
+            return `
+              <div class="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 class="text-lg font-bold gold-text">${esc(cat.name)}</h3>
+                    <p class="text-xs text-zinc-400">${nominees.length} nominados · ${state.votes.filter(v => v.catId === cat.id).length} votos registrados</p>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <select data-phase="${cat.id}" class="bg-zinc-950 border border-zinc-700 rounded-lg px-2 py-1.5 text-sm">
+                      <option value="votacion" ${cat.phase === "votacion" ? "selected" : ""}>Votación abierta</option>
+                      <option value="cerrada" ${cat.phase === "cerrada" ? "selected" : ""}>Votación cerrada</option>
+                      <option value="oculta" ${cat.phase === "oculta" ? "selected" : ""}>Oculta</option>
+                    </select>
+                    <button data-entrega="${cat.id}" class="bg-amber-500 text-zinc-950 font-semibold px-3 py-1.5 rounded-lg text-sm">Lanzar Entrega</button>
+                    <button data-del-cat="${cat.id}" class="bg-red-950 text-red-300 border border-red-800 px-3 py-1.5 rounded-lg text-sm">Borrar</button>
+                  </div>
+                </div>
+
+                <form data-add-nom="${cat.id}" class="flex flex-wrap gap-2">
+                  <input name="name" required placeholder="Añadir candidato" class="bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-1.5 text-sm" />
+                  <input name="reason" placeholder="Motivo (opcional)" class="bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-1.5 text-sm" />
+                  <button class="bg-zinc-800 hover:bg-zinc-700 px-3 py-1.5 rounded-lg text-sm">Añadir</button>
+                </form>
+
+                <div class="flex flex-wrap gap-2">
+                  ${nominees.map(n => `
+                    <span class="inline-flex items-center gap-2 bg-zinc-950 border border-zinc-800 rounded-full px-3 py-1 text-xs">
+                      <strong>${esc(n.name)}</strong>${n.reason ? `<span class="text-zinc-400">· ${esc(n.reason)}</span>` : ""}
+                      <button data-del-nom="${cat.id}|${n.id}" class="text-red-400 hover:text-red-200">✕</button>
+                    </span>
+                  `).join("")}
+                </div>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      `;
+
+      document.getElementById("toggleEntregaBtn").onclick = () => {
+        setDoc(doc(db, "settings", "global"), { entregaOpen: !state.settings.entregaOpen }, { merge: true });
+      };
+      document.getElementById("newCatForm").onsubmit = async (e) => {
+        e.preventDefault();
+        await addDoc(collection(db, "categories"), {
+          name: e.target.name.value.trim(),
+          desc: e.target.desc.value.trim(),
+          phase: "votacion",
+          nominees: [],
+          createdAt: Date.now()
+        });
+        e.target.reset();
+      };
+      view.querySelectorAll("[data-phase]").forEach(sel => {
+        sel.onchange = () => setDoc(doc(db, "categories", sel.dataset.phase), { phase: sel.value }, { merge: true });
+      });
+      view.querySelectorAll("[data-entrega]").forEach(btn => {
+        btn.onclick = () => { state.presentation = { catId: btn.dataset.entrega, step: "rest" }; render(); };
+      });
+      view.querySelectorAll("[data-del-cat]").forEach(btn => {
+        btn.onclick = () => deleteDoc(doc(db, "categories", btn.dataset.delCat));
+      });
+      view.querySelectorAll("[data-add-nom]").forEach(form => {
+        form.onsubmit = async (e) => {
+          e.preventDefault();
+          const catId = form.dataset.addNom;
+          const cat = state.categories.find(c => c.id === catId);
+          const nominees = [...normalizeNominees(cat), {
+            id: crypto.randomUUID(),
+            name: form.name.value.trim(),
+            reason: form.reason.value.trim()
+          }];
+          await setDoc(doc(db, "categories", catId), { nominees }, { merge: true });
+          form.reset();
+        };
+      });
+      view.querySelectorAll("[data-del-nom]").forEach(btn => {
+        btn.onclick = async () => {
+          const [catId, nomId] = btn.dataset.delNom.split("|");
+          const cat = state.categories.find(c => c.id === catId);
+          const nominees = normalizeNominees(cat).filter(n => n.id !== nomId);
+          await setDoc(doc(db, "categories", catId), { nominees }, { merge: true });
+        };
+      });
+    }
+
+    function renderPresentation(root) {
+      const cat = state.categories.find(c => c.id === state.presentation.catId);
+      if (!cat) { state.presentation = null; render(); return; }
+      const ranking = computeRanking(cat);
+      const rest = ranking.slice(3).reverse();
+      const top3 = ranking.slice(0, 3);
+      const [first, second, third] = ranking;
 
       root.innerHTML = `
-        ${state.appError ? `
-          <div class="bg-red-950/70 border border-red-700 text-red-200 text-xs rounded-xl px-4 py-2.5 flex items-center justify-between">
-            <span>${esc(state.appError)}</span>
-            <button id="clearErr" class="underline ml-3">Cerrar</button>
+        <div class="bg-zinc-900 border gold-border rounded-3xl p-6 md:p-10 space-y-6 text-center">
+          <div class="flex justify-between items-center">
+            <button id="exitPres" class="text-sm text-zinc-400 hover:text-white">← Volver</button>
+            <span class="text-xs uppercase tracking-widest text-amber-400">Entrega de premio</span>
+            <span class="w-12"></span>
           </div>
-        ` : ""}
-        <header class="flex flex-wrap items-center justify-between gap-3 border-b gold-border pb-4">
-          <div>
-            <h1 class="text-2xl font-bold gold-text">Gala Balón de Oro CLC</h1>
-            <p class="text-xs text-zinc-400">${state.myProfile ? esc(state.myProfile.name) + " · " : ""}${esc(state.user.email)}</p>
-          </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <button data-tab="votacion" class="px-3 py-1.5 rounded-lg text-sm ${state.tab === "votacion" ? "bg-amber-500 text-zinc-950 font-semibold" : "bg-zinc-800"}">Votación</button>
-            <button data-tab="entrega" class="px-3 py-1.5 rounded-lg text-sm ${state.tab === "entrega" ? "bg-amber-500 text-zinc-950 font-semibold
+
+          <h2 class="text-3xl md:text-4xl font-bold gold-text">${esc(cat.name)}</h2>
+
+          ${state.presentation.step === "rest" ? `
+            <div class="max-w-md mx-auto space-y-2 text-left">
+              <p class="text-xs text-zinc-400 text-center mb-3">Del último puesto al 4º</p>
+              ${rest.length ? rest.map((r, i) => `
+                <div class="flex justify-between bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-2.5">
+                  <span>${ranking.length - i}º · ${esc(r.name)}</span>
+                  <span class="text-zinc-400">${r.pts} pts</span>
+                </div>
+              `).join("") : `<p class="text-zinc-400 text-center">Todos los candidatos están en el Top 3.</p>`}
+            </div>
+            <button id="nextPres" class="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold px-8 py-3 rounded-xl text-lg">
+              Revelar Top 3
+            </button>
+          ` : ""}
+
+          ${state.presentation.step === "top3" ? `
+            <div class="grid md:grid-cols-3 gap-4 max-w-2xl mx-auto">
+              ${top3.map(r => `
+                <div class="bg-zinc-950 border gold-border rounded-2xl p-6">
+                  <p class="text-xs text-amber-400 mb-1">FINALISTA</p>
+                  <p class="text-2xl font-bold">${esc(r.name)}</p>
+                </div>
+              `).join("")}
+            </div>
+            <button id="nextPres" class="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold px-8 py-3 rounded-xl text-lg">
+              Revelar 3º puesto
+            </button>
+          ` : ""}
+
+          ${state.presentation.step === "bronze" ? `
+            <div class="max-w-md mx-auto space-y-4">
+              <div class="bg-amber-950/30 border border-amber-700/50 rounded-2xl p-5">
+                <p class="text-xs text-amber-500">🥉 3º PUESTO (BRONCE)</p>
+                <p class="text-3xl font-bold mt-1">${third ? esc(third.name) : "—"}</p>
+                ${third ? `<p class="text-sm text-zinc-400">${third.pts} pts</p>` : ""}
+              </div>
+              <p class="text-sm text-zinc-400">Quedan 2 finalistas: <strong>${first ? esc(first.name) : ""}</strong> y <strong>${second ? esc(second.name) : ""}</strong></p>
+            </div>
+            <button id="nextPres" class="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold px-8 py-3 rounded-xl text-lg">
+              Revelar ganador
+            </button>
+          ` : ""}
+
+          ${state.presentation.step === "winner" ? `
+            <div class="py-4 space-y-4">
+              <div>
+                <p class="text-sm uppercase tracking-widest text-amber-300">🏆 Ganador</p>
+                <p class="text-5xl font-extrabold gold-text mt-1">${first ? esc(first.name) : "Sin votos"}</p>
+                ${first ? `<p class="text-zinc-400 mt-1">${first.pts} puntos</p>` : ""}
+              </div>
+              ${second ? `<p class="text-sm text-zinc-300">🥈 2º puesto: <strong>${esc(second.name)}</strong> (${second.pts} pts)</p>` : ""}
+            </div>
+          ` : ""}
+        </div>
+      `;
+
+      document.getElementById("exitPres").onclick = () => { state.presentation = null; render(); };
+      const next = document.getElementById("nextPres");
+      if (next) {
+        next.onclick = () => {
+          const order = ["rest", "top3", "bronze", "winner"];
+          state.presentation.step = order[order.indexOf(state.presentation.step) + 1];
+          render();
+        };
+      }
+    }
+
+    onAuthStateChanged(auth, async (user) => {
+      state.user = user;
+      state.authError = "";
+      state.myProfile = null;
+      state.profileChecked = false;
+      state.isAdmin = !!(user && ADMIN_EMAIL && user.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase());
+
+      if (user) {
+        startListeners();
+        try {
+          const snap = await getDoc(doc(db, "profiles", user.uid));
+          if (snap.exists()) state.myProfile = { id: snap.id, ...snap.data() };
+        } catch (err) {
+          state.appError = "Perfil: " + err.message;
+        }
+        state.profileChecked = true;
+      } else {
+        stopListeners();
+        state.categories = [];
+        state.votes = [];
+        state.profiles = [];
+        state.devUnlocked = false;
+        state.presentation = null;
+        state.profileChecked = true;
+      }
+      render();
+    });
+  </script>
+</body>
+</html>
