@@ -21,7 +21,7 @@
       createUserWithEmailAndPassword, signOut
     } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
     import {
-      getFirestore, collection, doc, setDoc, addDoc, deleteDoc,
+      getFirestore, collection, doc, getDoc, setDoc, addDoc, deleteDoc,
       onSnapshot, query, orderBy
     } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
@@ -38,9 +38,9 @@
     const ADMIN_EMAIL = ""; // Pon aquí tu correo de admin si quieres entrar directo
     const DEV_PIN = "2005";
     const MEMBERS = [
-      "Litos", "david", "baggio", "yoryo", "lomcas", "choorly",
-      "nacho", "mijael", "lamike", "monzon", "dudu", "willy",
-      "sara", "leben", "pancha", "manolas", "albert", "luque"
+      "Litos", "David", "Baggio", "Yoryo", "Lomcas", "Choorly",
+      "Nacho", "Mijael", "Lamike", "Monzon", "Dudu", "Willy",
+      "Sara", "Leben", "Pancha", "Manolas", "Albert", "Luque"
     ];
 
     const app = initializeApp(firebaseConfig);
@@ -49,31 +49,92 @@
 
     const state = {
       user: null,
-      profile: null, // { name }
+      myProfile: null,
+      profileChecked: false,
       isAdmin: false,
       devUnlocked: false,
-      tab: "votacion", // votacion | entrega | dev
+      tab: "votacion",
       categories: [],
       votes: [],
       profiles: [],
       settings: { entregaOpen: false },
       authMode: "login",
       authError: "",
+      appError: "",
+      saving: false,
       showPinModal: false,
       pinError: "",
-      presentation: null // { catId, step: 'rest' | 'top3' | 'bronze' | 'winner' }
+      presentation: null
     };
 
+    let unsubs = [];
+
     function esc(s = "") {
-      return String(s).replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+      return String(s).replace(/[&<>"']/g, m => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[m]));
+    }
+
+    function stopListeners() {
+      unsubs.forEach(fn => {
+        try { fn(); } catch (_) {}
+      });
+      unsubs = [];
+    }
+
+    function startListeners() {
+      stopListeners();
+      unsubs = [
+        onSnapshot(
+          query(collection(db, "categories"), orderBy("createdAt", "asc")),
+          (snap) => {
+            state.categories = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+            render();
+          },
+          (err) => { state.appError = "Categorías: " + err.message; render(); }
+        ),
+        onSnapshot(
+          collection(db, "votes"),
+          (snap) => {
+            state.votes = snap.docs.map(d => d.data());
+            render();
+          },
+          (err) => { state.appError = "Votos: " + err.message; render(); }
+        ),
+        onSnapshot(
+          collection(db, "profiles"),
+          (snap) => {
+            state.profiles = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+            const found = state.user ? state.profiles.find(p => p.id === state.user.uid) : null;
+            if (found) state.myProfile = found;
+            state.profileChecked = true;
+            render();
+          },
+          (err) => { state.appError = "Perfiles: " + err.message; state.profileChecked = true; render(); }
+        ),
+        onSnapshot(
+          doc(db, "settings", "global"),
+          (snap) => {
+            if (snap.exists()) state.settings = snap.data();
+            render();
+          },
+          (err) => { state.appError = "Ajustes: " + err.message; render(); }
+        )
+      ];
     }
 
     function computeRanking(cat) {
       const scores = new Map();
       const firsts = new Map();
-      (cat.nominees || []).forEach(n => { scores.set(n.name, 0); firsts.set(n.name, 0); });
+      (cat.nominees || []).forEach(n => {
+        scores.set(n.name, 0);
+        firsts.set(n.name, 0);
+      });
       state.votes.filter(v => v.catId === cat.id).forEach(v => {
-        if (v.p1) { scores.set(v.p1, (scores.get(v.p1) || 0) + 4); firsts.set(v.p1, (firsts.get(v.p1) || 0) + 1); }
+        if (v.p1) {
+          scores.set(v.p1, (scores.get(v.p1) || 0) + 4);
+          firsts.set(v.p1, (firsts.get(v.p1) || 0) + 1);
+        }
         if (v.p2) scores.set(v.p2, (scores.get(v.p2) || 0) + 2);
         if (v.p3) scores.set(v.p3, (scores.get(v.p3) || 0) + 1);
       });
@@ -85,7 +146,6 @@
     function render() {
       const root = document.getElementById("app");
 
-      // 1) LOGIN / REGISTRO
       if (!state.user) {
         root.innerHTML = `
           <div class="max-w-md mx-auto mt-16 bg-zinc-900 border gold-border rounded-2xl p-6 space-y-4">
@@ -93,7 +153,7 @@
             <p class="text-sm text-zinc-400 text-center">
               ${state.authMode === "login" ? "Inicia sesión con tu cuenta" : "Regístrate y elige quién eres de los 18"}
             </p>
-            ${state.authError ? `<p class="text-sm text-red-400 bg-red-950/50 p-2 rounded">${esc(state.authError)}</p>` : ""}
+            ${state.authError ? `<p class="text-sm text-red-400 bg-red-950/50 p-2.5 rounded-lg">${esc(state.authError)}</p>` : ""}
             <form id="authForm" class="space-y-3">
               ${state.authMode === "register" ? `
                 <select id="memberName" required class="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-white">
@@ -105,8 +165,8 @@
                 class="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2" />
               <input id="password" type="password" required minlength="6" placeholder="Contraseña (mín. 6 caracteres)"
                 class="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2" />
-              <button class="w-full bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold py-2.5 rounded-lg">
-                ${state.authMode === "login" ? "Entrar" : "Crear cuenta"}
+              <button ${state.saving ? "disabled" : ""} class="w-full bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-zinc-950 font-semibold py-2.5 rounded-lg">
+                ${state.saving ? "Cargando..." : (state.authMode === "login" ? "Entrar" : "Crear cuenta")}
               </button>
             </form>
             <button id="toggleAuth" class="w-full text-xs text-zinc-400 hover:text-zinc-200 underline">
@@ -117,6 +177,8 @@
         document.getElementById("authForm").onsubmit = async (e) => {
           e.preventDefault();
           state.authError = "";
+          state.saving = true;
+          render();
           const email = document.getElementById("email").value.trim();
           const pass = document.getElementById("password").value;
           try {
@@ -126,10 +188,14 @@
               const name = document.getElementById("memberName").value;
               if (!name) return;
               const cred = await createUserWithEmailAndPassword(auth, email, pass);
-              await setDoc(doc(db, "profiles", cred.user.uid), { name, email });
+              const profileData = { name, email };
+              await setDoc(doc(db, "profiles", cred.user.uid), profileData);
+              state.myProfile = { id: cred.user.uid, ...profileData };
             }
           } catch (err) {
             state.authError = err.message;
+          } finally {
+            state.saving = false;
             render();
           }
         };
@@ -141,42 +207,76 @@
         return;
       }
 
-      // 2) SI ENTRÓ PERO AÚN NO TIENE PERFIL ASOCIADO A UNO DE LOS 18
-      const myProfile = state.profiles.find(p => p.id === state.user.uid);
-      if (!myProfile && state.profiles.length >= 0 && !state.devUnlocked) {
+      if (!state.profileChecked && !state.myProfile) {
+        root.innerHTML = `<p class="text-center text-zinc-400 mt-20">Cargando tu perfil...</p>`;
+        return;
+      }
+
+      if (!state.myProfile && !state.devUnlocked) {
+        const taken = new Set(
+          state.profiles
+            .filter(p => p.id !== state.user.uid)
+            .map(p => (p.name || "").toLowerCase())
+        );
         root.innerHTML = `
           <div class="max-w-md mx-auto mt-16 bg-zinc-900 border gold-border rounded-2xl p-6 space-y-4">
             <h2 class="text-xl font-bold gold-text text-center">Identifícate en el grupo</h2>
             <p class="text-sm text-zinc-400 text-center">Selecciona quién eres de los 18 integrantes.</p>
+            ${state.authError ? `<p class="text-sm text-red-400 bg-red-950/50 p-2.5 rounded-lg">${esc(state.authError)}</p>` : ""}
             <form id="profileForm" class="space-y-3">
               <select id="pickMember" required class="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-white">
                 <option value="">Elige tu nombre...</option>
-                ${MEMBERS.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join("")}
+                ${MEMBERS.map(m => `
+                  <option value="${esc(m)}" ${taken.has(m.toLowerCase()) ? "disabled" : ""}>
+                    ${esc(m)}${taken.has(m.toLowerCase()) ? " (ya ocupado)" : ""}
+                  </option>
+                `).join("")}
               </select>
-              <button class="w-full bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold py-2 rounded-lg">Guardar</button>
+              <button ${state.saving ? "disabled" : ""} class="w-full bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-zinc-950 font-semibold py-2.5 rounded-lg">
+                ${state.saving ? "Guardando..." : "Guardar"}
+              </button>
             </form>
+            <button id="logoutProfile" class="w-full text-xs text-zinc-400 hover:text-zinc-200 underline">Cerrar sesión</button>
           </div>
         `;
         document.getElementById("profileForm").onsubmit = async (e) => {
           e.preventDefault();
           const name = document.getElementById("pickMember").value;
-          await setDoc(doc(db, "profiles", state.user.uid), { name, email: state.user.email });
+          if (!name) return;
+          state.authError = "";
+          state.saving = true;
+          render();
+          try {
+            const profileData = { name, email: state.user.email };
+            await setDoc(doc(db, "profiles", state.user.uid), profileData);
+            state.myProfile = { id: state.user.uid, ...profileData };
+          } catch (err) {
+            state.authError = err.message;
+          } finally {
+            state.saving = false;
+            render();
+          }
         };
+        document.getElementById("logoutProfile").onclick = () => signOut(auth);
         return;
       }
 
-      // 3) PRESENTACIÓN DE ENTREGA
       if (state.presentation) {
         renderPresentation(root);
         return;
       }
 
-      // 4) APP PRINCIPAL
       root.innerHTML = `
+        ${state.appError ? `
+          <div class="bg-red-950/70 border border-red-700 text-red-200 text-xs rounded-xl px-4 py-2.5 flex items-center justify-between">
+            <span>${esc(state.appError)}</span>
+            <button id="clearErr" class="underline ml-3">Cerrar</button>
+          </div>
+        ` : ""}
         <header class="flex flex-wrap items-center justify-between gap-3 border-b gold-border pb-4">
           <div>
             <h1 class="text-2xl font-bold gold-text">Gala Balón de Oro CLC</h1>
-            <p class="text-xs text-zinc-400">${myProfile ? esc(myProfile.name) + " · " : ""}${esc(state.user.email)}</p>
+            <p class="text-xs text-zinc-400">${state.myProfile ? esc(state.myProfile.name) + " · " : ""}${esc(state.user.email)}</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <button data-tab="votacion" class="px-3 py-1.5 rounded-lg text-sm ${state.tab === "votacion" ? "bg-amber-500 text-zinc-950 font-semibold" : "bg-zinc-800"}">Votación</button>
@@ -203,6 +303,9 @@
           </div>
         ` : ""}
       `;
+
+      const clearErr = document.getElementById("clearErr");
+      if (clearErr) clearErr.onclick = () => { state.appError = ""; render(); };
 
       root.querySelectorAll("[data-tab]").forEach(btn => {
         btn.onclick = () => { state.tab = btn.dataset.tab; render(); };
@@ -521,29 +624,32 @@
       }
     }
 
-    onAuthStateChanged(auth, (user) => {
+    onAuthStateChanged(auth, async (user) => {
       state.user = user;
+      state.authError = "";
+      state.appError = "";
+      state.myProfile = null;
+      state.profileChecked = false;
       state.isAdmin = !!(user && ADMIN_EMAIL && user.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase());
-      render();
-    });
 
-    onSnapshot(query(collection(db, "categories"), orderBy("createdAt", "asc")), (snap) => {
-      state.categories = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-      render();
-    });
-
-    onSnapshot(collection(db, "votes"), (snap) => {
-      state.votes = snap.docs.map(d => d.data());
-      render();
-    });
-
-    onSnapshot(collection(db, "profiles"), (snap) => {
-      state.profiles = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-      render();
-    });
-
-    onSnapshot(doc(db, "settings", "global"), (snap) => {
-      if (snap.exists()) state.settings = snap.data();
+      if (user) {
+        startListeners();
+        try {
+          const snap = await getDoc(doc(db, "profiles", user.uid));
+          if (snap.exists()) state.myProfile = { id: snap.id, ...snap.data() };
+        } catch (err) {
+          state.appError = "Perfil: " + err.message;
+        }
+        state.profileChecked = true;
+      } else {
+        stopListeners();
+        state.categories = [];
+        state.votes = [];
+        state.profiles = [];
+        state.devUnlocked = false;
+        state.presentation = null;
+        state.profileChecked = true;
+      }
       render();
     });
   </script>
