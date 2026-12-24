@@ -84,7 +84,7 @@
       saving: false,
       showPinModal: false,
       pinError: "",
-      presentation: null
+      presentation: null // { galaId, catId, step, mode: 'step' | 'all' }
     };
 
     let unsubs = [];
@@ -184,6 +184,70 @@
           return null;
         })
         .filter(n => n && n.name);
+    }
+
+    function extractMembersFromLabel(label) {
+      const text = String(label || "");
+      if (!text.trim()) return [];
+      const found = [];
+      for (const m of MEMBERS) {
+        const re = new RegExp(`(^|[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ])${m}([^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ]|$)`, "i");
+        if (re.test(text) && !found.some(x => x.toLowerCase() === m.toLowerCase())) {
+          found.push(m);
+        }
+      }
+      if (found.length) return found;
+      return [text.trim()];
+    }
+
+    function getCategoryWinners(cat, galaId) {
+      if (Array.isArray(cat.manualWinners) && cat.manualWinners.length) {
+        return cat.manualWinners.map(w => String(w).trim()).filter(Boolean);
+      }
+      const ranking = computeRanking(cat, galaId);
+      const votesCount = getGalaVotes(galaId, cat.id).length;
+      if (!ranking.length || votesCount === 0) return [];
+      const topPts = ranking[0].pts;
+      const tiedTop = ranking.filter(r => r.pts === topPts);
+      const recipients = [];
+      for (const r of tiedTop) {
+        for (const person of extractMembersFromLabel(r.name)) {
+          if (!recipients.some(x => x.toLowerCase() === person.toLowerCase())) {
+            recipients.push(person);
+          }
+        }
+      }
+      return recipients;
+    }
+
+    function computeWinnersLeaderboard(scopeGalaId = null) {
+      const counts = new Map();
+      const awardsByPerson = new Map();
+      MEMBERS.forEach(m => {
+        counts.set(m, 0);
+        awardsByPerson.set(m, []);
+      });
+
+      const cats = scopeGalaId ? getGalaCategories(scopeGalaId) : state.categories;
+      for (const cat of cats) {
+        const galaId = cat.galaId || LEGACY_GALA_ID;
+        const winners = getCategoryWinners(cat, galaId);
+        const galaObj = galaId === LEGACY_GALA_ID
+          ? { name: "Gala actual" }
+          : state.galas.find(g => g.id === galaId);
+        for (const w of winners) {
+          const canonical = MEMBERS.find(m => m.toLowerCase() === w.toLowerCase()) || w;
+          counts.set(canonical, (counts.get(canonical) || 0) + 1);
+          const list = awardsByPerson.get(canonical) || [];
+          list.push(`${cat.name}${galaObj?.name ? ` (${galaObj.name})` : ""}`);
+          awardsByPerson.set(canonical, list);
+        }
+      }
+
+      return [...counts.entries()]
+        .map(([name, wins]) => ({ name, wins, awards: awardsByPerson.get(name) || [] }))
+        .filter(x => x.wins > 0)
+        .sort((a, b) => b.wins - a.wins || a.name.localeCompare(b.name));
     }
 
     function stopListeners() {
@@ -450,7 +514,7 @@
         if (devBtn) {
           devBtn.onclick = () => {
             if (state.isAdmin || state.devUnlocked) {
-              state.screen = " gala";
+              if (!state.activeGalaId) state.activeGalaId = LEGACY_GALA_ID;
               state.screen = "gala";
               state.tab = "dev";
               render();
@@ -491,6 +555,7 @@
     function renderHome(root, errorBanner, pinModal) {
       const canCreate = canCreateGalas();
       const legacyCats = getGalaCategories(LEGACY_GALA_ID);
+      const leaderboard = computeWinnersLeaderboard();
 
       root.innerHTML = `
         ${errorBanner}
@@ -504,6 +569,30 @@
             <button id="logoutBtn" class="px-3 py-1.5 rounded-lg text-sm bg-zinc-900 border border-zinc-700 text-zinc-300">Salir</button>
           </div>
         </header>
+
+        <section class="bg-zinc-900 border gold-border rounded-2xl p-5 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="text-lg font-bold gold-text">🏆 Mayores ganadores</h2>
+            <span class="text-xs text-zinc-400">Premios compartidos (ej. "Choorly y Litos") suman +1 a cada uno</span>
+          </div>
+          ${leaderboard.length ? `
+            <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              ${leaderboard.map((entry, idx) => `
+                <div class="bg-zinc-950 border border-zinc-800 rounded-xl p-3 flex items-start justify-between gap-3">
+                  <div>
+                    <p class="text-sm font-bold text-white">${idx + 1}º · ${esc(entry.name)}</p>
+                    <p class="text-[11px] text-zinc-400 mt-0.5">${esc(entry.awards.join(", "))}</p>
+                  </div>
+                  <span class="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-xs font-bold shrink-0">
+                    ${entry.wins} ${entry.wins === 1 ? "premio" : "premios"}
+                  </span>
+                </div>
+              `).join("")}
+            </div>
+          ` : `
+            <p class="text-xs text-zinc-400">Aún no hay ganadores registrados en las galas.</p>
+          `}
+        </section>
 
         <section class="space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -778,15 +867,29 @@
                 <h3 class="text-xl font-bold gold-text">${esc(cat.name)}</h3>
                 ${cat.desc ? `<p class="text-xs text-zinc-400 mt-1">${esc(cat.desc)}</p>` : ""}
               </div>
-              <button data-open-pres="${cat.id}" class="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold py-2 rounded-lg text-sm">
-                Ver entrega
-              </button>
+              <div class="grid grid-cols-2 gap-2">
+                <button data-open-pres="${cat.id}" data-mode="step" class="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold py-2 rounded-lg text-sm">
+                  Paso a paso
+                </button>
+                <button data-open-pres="${cat.id}" data-mode="all" class="bg-zinc-800 hover:bg-zinc-700 text-amber-300 border gold-border font-semibold py-2 rounded-lg text-sm">
+                  Todo de seguido
+                </button>
+              </div>
             </div>
           `).join("")}
         </div>
       `;
       view.querySelectorAll("[data-open-pres]").forEach(btn => {
-        btn.onclick = () => { state.presentation = { galaId: gala.id, catId: btn.dataset.openPres, step: "rest" }; render(); };
+        btn.onclick = () => {
+          const mode = btn.dataset.mode || "step";
+          state.presentation = {
+            galaId: gala.id,
+            catId: btn.dataset.openPres,
+            step: mode === "all" ? "winner" : "rest",
+            mode
+          };
+          render();
+        };
       });
     }
 
@@ -823,12 +926,16 @@
           ${galaCats.map(cat => {
             const nominees = normalizeNominees(cat);
             const catVotes = getGalaVotes(gala.id, cat.id);
+            const winners = getCategoryWinners(cat, gala.id);
             return `
               <div class="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 space-y-4">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 class="text-lg font-bold gold-text">${esc(cat.name)}</h3>
-                    <p class="text-xs text-zinc-400">${nominees.length} nominados · ${catVotes.length} votos registrados</p>
+                    <p class="text-xs text-zinc-400">
+                      ${nominees.length} nominados · ${catVotes.length} votos registrados
+                      ${winners.length ? ` · Ganador(es): <strong class="text-amber-300">${esc(winners.join(", "))}</strong>` : ""}
+                    </p>
                   </div>
                   <div class="flex flex-wrap items-center gap-2">
                     ${canEdit ? `
@@ -838,7 +945,8 @@
                         <option value="oculta" ${cat.phase === "oculta" ? "selected" : ""}>Oculta</option>
                       </select>
                     ` : ""}
-                    <button data-entrega="${cat.id}" class="bg-amber-500 text-zinc-950 font-semibold px-3 py-1.5 rounded-lg text-sm">Lanzar Entrega</button>
+                    <button data-entrega="${cat.id}" data-mode="step" class="bg-amber-500 text-zinc-950 font-semibold px-3 py-1.5 rounded-lg text-sm">Entrega</button>
+                    <button data-entrega="${cat.id}" data-mode="all" class="bg-zinc-800 text-amber-300 border gold-border font-semibold px-3 py-1.5 rounded-lg text-sm">Todo de seguido</button>
                     ${canEdit ? `
                       <button data-del-cat="${cat.id}" class="bg-red-950 text-red-300 border border-red-800 px-3 py-1.5 rounded-lg text-sm">Borrar</button>
                     ` : ""}
@@ -847,9 +955,15 @@
 
                 ${canEdit ? `
                   <form data-add-nom="${cat.id}" class="flex flex-wrap gap-2">
-                    <input name="name" required placeholder="Añadir candidato" class="bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-1.5 text-sm" />
+                    <input name="name" required placeholder="Añadir candidato (ej. Pelea entre Choorly y Litos)" class="flex-1 min-w-52 bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-1.5 text-sm" />
                     <input name="reason" placeholder="Motivo (opcional)" class="bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-1.5 text-sm" />
                     <button class="bg-zinc-800 hover:bg-zinc-700 px-3 py-1.5 rounded-lg text-sm">Añadir</button>
+                  </form>
+
+                  <form data-winners-form="${cat.id}" class="flex flex-wrap items-center gap-2 text-xs">
+                    <span class="text-zinc-400">Ganadores manuales (opcional, coma):</span>
+                    <input name="winners" value="${esc((cat.manualWinners || []).join(", "))}" placeholder="Ej. Choorly, Litos" class="flex-1 min-w-44 bg-zinc-950 border border-zinc-700 rounded-lg px-2.5 py-1 text-white" />
+                    <button class="bg-zinc-800 hover:bg-zinc-700 px-3 py-1 rounded-lg">Guardar</button>
                   </form>
                 ` : ""}
 
@@ -917,6 +1031,7 @@
             desc: e.target.desc.value.trim(),
             phase: "votacion",
             nominees: [],
+            manualWinners: [],
             createdAt: Date.now()
           });
           e.target.reset();
@@ -927,7 +1042,16 @@
         sel.onchange = () => setDoc(doc(db, "categories", sel.dataset.phase), { phase: sel.value }, { merge: true });
       });
       view.querySelectorAll("[data-entrega]").forEach(btn => {
-        btn.onclick = () => { state.presentation = { galaId: gala.id, catId: btn.dataset.entrega, step: "rest" }; render(); };
+        btn.onclick = () => {
+          const mode = btn.dataset.mode || "step";
+          state.presentation = {
+            galaId: gala.id,
+            catId: btn.dataset.entrega,
+            step: mode === "all" ? "winner" : "rest",
+            mode
+          };
+          render();
+        };
       });
       view.querySelectorAll("[data-del-cat]").forEach(btn => {
         btn.onclick = () => deleteDoc(doc(db, "categories", btn.dataset.delCat));
@@ -944,6 +1068,17 @@
           }];
           await setDoc(doc(db, "categories", catId), { nominees }, { merge: true });
           form.reset();
+        };
+      });
+      view.querySelectorAll("[data-winners-form]").forEach(form => {
+        form.onsubmit = async (e) => {
+          e.preventDefault();
+          const catId = form.dataset.winnersForm;
+          const manualWinners = form.winners.value
+            .split(",")
+            .map(s => s.trim())
+            .filter(Boolean);
+          await setDoc(doc(db, "categories", catId), { manualWinners }, { merge: true });
         };
       });
       view.querySelectorAll("[data-del-nom]").forEach(btn => {
@@ -975,19 +1110,24 @@
       const rest = ranking.slice(3).reverse();
       const top3 = ranking.slice(0, 3);
       const [first, second, third] = ranking;
+      const winners = getCategoryWinners(cat, galaId);
       const catVotes = getGalaVotes(galaId, cat.id);
+      const isAllMode = state.presentation.mode === "all";
 
       root.innerHTML = `
         <div class="bg-zinc-900 border gold-border rounded-3xl p-6 md:p-10 space-y-6 text-center">
-          <div class="flex justify-between items-center">
+          <div class="flex flex-wrap justify-between items-center gap-2">
             <button id="exitPres" class="text-sm text-zinc-400 hover:text-white">← Volver</button>
             <span class="text-xs uppercase tracking-widest text-amber-400">Entrega de premio</span>
-            <span class="w-12"></span>
+            <div class="flex items-center gap-1.5">
+              <button data-pres-mode="step" class="px-2.5 py-1 rounded text-xs ${!isAllMode ? "bg-amber-500 text-zinc-950 font-semibold" : "bg-zinc-800 text-zinc-300"}">Paso a paso</button>
+              <button data-pres-mode="all" class="px-2.5 py-1 rounded text-xs ${isAllMode ? "bg-amber-500 text-zinc-950 font-semibold" : "bg-zinc-800 text-zinc-300"}">Todo de seguido</button>
+            </div>
           </div>
 
           <h2 class="text-3xl md:text-4xl font-bold gold-text">${esc(cat.name)}</h2>
 
-          ${state.presentation.step === "rest" ? `
+          ${!isAllMode && state.presentation.step === "rest" ? `
             <div class="max-w-md mx-auto space-y-2 text-left">
               <p class="text-xs text-zinc-400 text-center mb-3">Del último puesto al 4º</p>
               ${rest.length ? rest.map((r, i) => `
@@ -1002,7 +1142,7 @@
             </button>
           ` : ""}
 
-          ${state.presentation.step === "top3" ? `
+          ${!isAllMode && state.presentation.step === "top3" ? `
             <div class="grid md:grid-cols-3 gap-4 max-w-2xl mx-auto">
               ${top3.map(r => `
                 <div class="bg-zinc-950 border gold-border rounded-2xl p-6">
@@ -1016,7 +1156,7 @@
             </button>
           ` : ""}
 
-          ${state.presentation.step === "bronze" ? `
+          ${!isAllMode && state.presentation.step === "bronze" ? `
             <div class="max-w-md mx-auto space-y-4">
               <div class="bg-amber-950/30 border border-amber-700/50 rounded-2xl p-5">
                 <p class="text-xs text-amber-500">🥉 3º PUESTO (BRONCE)</p>
@@ -1030,12 +1170,14 @@
             </button>
           ` : ""}
 
-          ${state.presentation.step === "winner" ? `
+          ${(isAllMode || state.presentation.step === "winner") ? `
             <div class="py-2 space-y-6">
               <div class="space-y-2">
-                <p class="text-sm uppercase tracking-widest text-amber-300">🏆 Ganador</p>
-                <p class="text-5xl font-extrabold gold-text">${first ? esc(first.name) : "Sin votos"}</p>
-                ${first ? `<p class="text-zinc-400">${first.pts} puntos</p>` : ""}
+                <p class="text-sm uppercase tracking-widest text-amber-300">🏆 Ganador${winners.length > 1 ? "es" : ""}</p>
+                <p class="text-4xl md:text-5xl font-extrabold gold-text">
+                  ${winners.length ? esc(winners.join(" & ")) : (first ? esc(first.name) : "Sin votos")}
+                </p>
+                ${first ? `<p class="text-zinc-400">1º en votos: ${esc(first.name)} (${first.pts} puntos)</p>` : ""}
                 ${second ? `<p class="text-sm text-zinc-300">🥈 2º puesto: <strong>${esc(second.name)}</strong> (${second.pts} pts)</p>` : ""}
               </div>
 
@@ -1064,6 +1206,15 @@
       `;
 
       document.getElementById("exitPres").onclick = () => { state.presentation = null; render(); };
+      root.querySelectorAll("[data-pres-mode]").forEach(btn => {
+        btn.onclick = () => {
+          const mode = btn.dataset.presMode;
+          state.presentation.mode = mode;
+          if (mode === "all") state.presentation.step = "winner";
+          else if (state.presentation.step === "winner") state.presentation.step = "rest";
+          render();
+        };
+      });
       const next = document.getElementById("nextPres");
       if (next) {
         next.onclick = () => {
