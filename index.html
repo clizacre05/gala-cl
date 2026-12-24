@@ -53,6 +53,7 @@
 
     const ADMIN_EMAIL = "";
     const DEV_PIN = "2005";
+    const LEGACY_GALA_ID = "__legacy__";
     const MEMBERS = [
       "Litos", "David", "Baggio", "Yoryo", "Lomcas", "Choorly",
       "Nacho", "Mijael", "Lamike", "Monzon", "Dudu", "Willy",
@@ -69,11 +70,14 @@
       profileChecked: false,
       isAdmin: false,
       devUnlocked: false,
-      tab: "votacion",
+      screen: "home", // home | gala
+      activeGalaId: null,
+      tab: "votacion", // votacion | entrega | dev
+      galas: [],
       categories: [],
       votes: [],
       profiles: [],
-      settings: { entregaOpen: false },
+      settings: { entregaOpen: false, galaCreators: [] },
       authMode: "login",
       authError: "",
       appError: "",
@@ -105,6 +109,65 @@
       return err?.message || "No se pudo completar el acceso.";
     }
 
+    function getMyMemberName() {
+      return state.myProfile?.name || "";
+    }
+
+    function canCreateGalas() {
+      if (!state.user) return false;
+      if (state.isAdmin || state.devUnlocked) return true;
+      const creators = Array.isArray(state.settings?.galaCreators) ? state.settings.galaCreators : [];
+      const myName = getMyMemberName().toLowerCase();
+      return creators.some(c => String(c).toLowerCase() === myName);
+    }
+
+    function getActiveGala() {
+      if (!state.activeGalaId || state.activeGalaId === LEGACY_GALA_ID) {
+        return {
+          id: LEGACY_GALA_ID,
+          name: "Gala Balón de Oro CLC (Actual)",
+          year: "Actual",
+          isLegacy: true,
+          createdBy: null,
+          entregaOpen: !!state.settings?.entregaOpen
+        };
+      }
+      return state.galas.find(g => g.id === state.activeGalaId) || null;
+    }
+
+    function canEditActiveGala() {
+      const gala = getActiveGala();
+      if (!gala || !state.user) return false;
+      if (gala.isLegacy) {
+        return !!(state.isAdmin || state.devUnlocked);
+      }
+      if (state.isAdmin) return true;
+      return gala.createdBy === state.user.uid;
+    }
+
+    function getGalaCategories(galaId) {
+      return state.categories.filter(c => {
+        if (galaId === LEGACY_GALA_ID) return !c.galaId || c.galaId === LEGACY_GALA_ID;
+        return c.galaId === galaId;
+      });
+    }
+
+    function getGalaVotes(galaId, catId = null) {
+      return state.votes.filter(v => {
+        const sameGala = galaId === LEGACY_GALA_ID
+          ? (!v.galaId || v.galaId === LEGACY_GALA_ID)
+          : v.galaId === galaId;
+        if (!sameGala) return false;
+        return catId ? v.catId === catId : true;
+      });
+    }
+
+    function voterLabel(voterUid, fallbackName) {
+      if (fallbackName) return fallbackName;
+      const p = state.profiles.find(pr => pr.id === voterUid);
+      return p?.name || voterUid || "Anónimo";
+    }
+
     function normalizeNominees(cat) {
       const raw = cat?.nominees || cat?.candidates || [];
       if (!Array.isArray(raw)) return [];
@@ -132,6 +195,16 @@
       stopListeners();
       unsubs = [
         onSnapshot(
+          collection(db, "galas"),
+          (snap) => {
+            state.galas = snap.docs
+              .map(d => ({ id: d.id, ...d.data() }))
+              .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+            render();
+          },
+          (err) => { state.appError = "Galas: " + err.message; render(); }
+        ),
+        onSnapshot(
           query(collection(db, "categories"), orderBy("createdAt", "asc")),
           (snap) => {
             state.categories = snap.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -142,7 +215,7 @@
         onSnapshot(
           collection(db, "votes"),
           (snap) => {
-            state.votes = snap.docs.map(d => d.data());
+            state.votes = snap.docs.map(d => ({ id: d.id, ...d.data() }));
             render();
           },
           (err) => { state.appError = "Votos: " + err.message; render(); }
@@ -161,7 +234,9 @@
         onSnapshot(
           doc(db, "settings", "global"),
           (snap) => {
-            if (snap.exists()) state.settings = snap.data();
+            if (snap.exists()) {
+              state.settings = { entregaOpen: false, galaCreators: [], ...snap.data() };
+            }
             render();
           },
           (err) => { state.appError = "Ajustes: " + err.message; render(); }
@@ -169,23 +244,37 @@
       ];
     }
 
-    function computeRanking(cat) {
+    function computeRanking(cat, galaId) {
       const scores = new Map();
       const firsts = new Map();
+      const votesCount = new Map();
       normalizeNominees(cat).forEach(n => {
         scores.set(n.name, 0);
         firsts.set(n.name, 0);
+        votesCount.set(n.name, 0);
       });
-      state.votes.filter(v => v.catId === cat.id).forEach(v => {
+      getGalaVotes(galaId, cat.id).forEach(v => {
         if (v.p1) {
           scores.set(v.p1, (scores.get(v.p1) || 0) + 4);
           firsts.set(v.p1, (firsts.get(v.p1) || 0) + 1);
+          votesCount.set(v.p1, (votesCount.get(v.p1) || 0) + 1);
         }
-        if (v.p2) scores.set(v.p2, (scores.get(v.p2) || 0) + 2);
-        if (v.p3) scores.set(v.p3, (scores.get(v.p3) || 0) + 1);
+        if (v.p2) {
+          scores.set(v.p2, (scores.get(v.p2) || 0) + 2);
+          votesCount.set(v.p2, (votesCount.get(v.p2) || 0) + 1);
+        }
+        if (v.p3) {
+          scores.set(v.p3, (scores.get(v.p3) || 0) + 1);
+          votesCount.set(v.p3, (votesCount.get(v.p3) || 0) + 1);
+        }
       });
       return [...scores.entries()]
-        .map(([name, pts]) => ({ name, pts, firsts: firsts.get(name) || 0 }))
+        .map(([name, pts]) => ({
+          name,
+          pts,
+          firsts: firsts.get(name) || 0,
+          mentions: votesCount.get(name) || 0
+        }))
         .sort((a, b) => b.pts - a.pts || b.firsts - a.firsts || a.name.localeCompare(b.name));
     }
 
@@ -325,73 +414,70 @@
           return;
         }
 
-        root.innerHTML = `
-          ${state.appError ? `
-            <div class="bg-red-950/70 border border-red-700 text-red-200 text-xs rounded-xl px-4 py-2.5 flex items-center justify-between">
-              <span>${esc(state.appError)}</span>
-              <button id="clearErr" class="underline ml-3">Cerrar</button>
-            </div>
-          ` : ""}
-          <header class="flex flex-wrap items-center justify-between gap-3 border-b gold-border pb-4">
-            <div>
-              <h1 class="text-2xl font-bold gold-text">Gala Balón de Oro CLC</h1>
-              <p class="text-xs text-zinc-400">${state.myProfile ? esc(state.myProfile.name) + " · " : ""}${esc(state.user.email)}</p>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <button data-tab="votacion" class="px-3 py-1.5 rounded-lg text-sm ${state.tab === "votacion" ? "bg-amber-500 text-zinc-950 font-semibold" : "bg-zinc-800"}">Votación</button>
-              <button data-tab="entrega" class="px-3 py-1.5 rounded-lg text-sm ${state.tab === "entrega" ? "bg-amber-500 text-zinc-950 font-semibold" : "bg-zinc-800"}">Entrega de premios</button>
-              <button id="devBtn" class="px-3 py-1.5 rounded-lg text-sm ${state.tab === "dev" ? "bg-amber-500 text-zinc-950 font-semibold" : "bg-zinc-800 border border-zinc-700"}">Desarrollador</button>
-              <button id="logoutBtn" class="px-3 py-1.5 rounded-lg text-sm bg-zinc-900 border border-zinc-700 text-zinc-300">Salir</button>
-            </div>
-          </header>
-          <main id="view"></main>
+        const errorBanner = state.appError ? `
+          <div class="bg-red-950/70 border border-red-700 text-red-200 text-xs rounded-xl px-4 py-2.5 flex items-center justify-between">
+            <span>${esc(state.appError)}</span>
+            <button id="clearErr" class="underline ml-3">Cerrar</button>
+          </div>
+        ` : "";
 
-          ${state.showPinModal ? `
-            <div class="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-50">
-              <div class="bg-zinc-900 border gold-border rounded-2xl p-6 w-full max-w-xs space-y-4">
-                <h3 class="text-lg font-bold gold-text text-center">Acceso Desarrollador</h3>
-                ${state.pinError ? `<p class="text-xs text-red-400 text-center">${esc(state.pinError)}</p>` : ""}
-                <form id="pinForm" class="space-y-3">
-                  <input id="pinInput" type="password" required placeholder="Clave" class="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-center" />
-                  <div class="flex gap-2">
-                    <button type="button" id="cancelPin" class="flex-1 bg-zinc-800 py-2 rounded-lg text-sm">Cancelar</button>
-                    <button type="submit" class="flex-1 bg-amber-500 text-zinc-950 font-semibold py-2 rounded-lg text-sm">Entrar</button>
-                  </div>
-                </form>
-              </div>
+        const pinModal = state.showPinModal ? `
+          <div class="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-50">
+            <div class="bg-zinc-900 border gold-border rounded-2xl p-6 w-full max-w-xs space-y-4">
+              <h3 class="text-lg font-bold gold-text text-center">Acceso Desarrollador</h3>
+              ${state.pinError ? `<p class="text-xs text-red-400 text-center">${esc(state.pinError)}</p>` : ""}
+              <form id="pinForm" class="space-y-3">
+                <input id="pinInput" type="password" required placeholder="Clave" class="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-center" />
+                <div class="flex gap-2">
+                  <button type="button" id="cancelPin" class="flex-1 bg-zinc-800 py-2 rounded-lg text-sm">Cancelar</button>
+                  <button type="submit" class="flex-1 bg-amber-500 text-zinc-950 font-semibold py-2 rounded-lg text-sm">Entrar</button>
+                </div>
+              </form>
             </div>
-          ` : ""}
-        `;
+          </div>
+        ` : "";
+
+        if (state.screen === "home") {
+          renderHome(root, errorBanner, pinModal);
+        } else {
+          renderGala(root, errorBanner, pinModal);
+        }
 
         const clearErr = document.getElementById("clearErr");
         if (clearErr) clearErr.onclick = () => { state.appError = ""; render(); };
 
-        root.querySelectorAll("[data-tab]").forEach(btn => {
-          btn.onclick = () => { state.tab = btn.dataset.tab; render(); };
-        });
-        document.getElementById("devBtn").onclick = () => {
-          if (state.isAdmin || state.devUnlocked) { state.tab = "dev"; render(); return; }
-          state.showPinModal = true; state.pinError = ""; render();
-        };
-        document.getElementById("logoutBtn").onclick = () => signOut(auth);
+        const devBtn = document.getElementById("devBtn");
+        if (devBtn) {
+          devBtn.onclick = () => {
+            if (state.isAdmin || state.devUnlocked) {
+              state.screen = " gala";
+              state.screen = "gala";
+              state.tab = "dev";
+              render();
+              return;
+            }
+            state.showPinModal = true; state.pinError = ""; render();
+          };
+        }
+        const logoutBtn = document.getElementById("logoutBtn");
+        if (logoutBtn) logoutBtn.onclick = () => signOut(auth);
 
         if (state.showPinModal) {
           document.getElementById("cancelPin").onclick = () => { state.showPinModal = false; render(); };
           document.getElementById("pinForm").onsubmit = (e) => {
             e.preventDefault();
             if (document.getElementById("pinInput").value === DEV_PIN) {
-              state.devUnlocked = true; state.showPinModal = false; state.tab = "dev";
+              state.devUnlocked = true;
+              state.showPinModal = false;
+              if (!state.activeGalaId) state.activeGalaId = LEGACY_GALA_ID;
+              state.screen = "gala";
+              state.tab = "dev";
             } else {
               state.pinError = "Clave incorrecta";
             }
             render();
           };
         }
-
-        const view = document.getElementById("view");
-        if (state.tab === "votacion") renderVotacion(view);
-        if (state.tab === "entrega") renderEntregaTab(view);
-        if (state.tab === "dev") renderDev(view);
       } catch (err) {
         root.innerHTML = `
           <div class="max-w-lg mx-auto mt-16 bg-red-950/60 border border-red-700 rounded-2xl p-6 space-y-2">
@@ -402,15 +488,183 @@
       }
     }
 
-    function renderVotacion(view) {
-      const voteCats = state.categories.filter(c => c.phase === "votacion");
-      if (!voteCats.length) {
-        view.innerHTML = `<p class="text-zinc-400 text-center py-12">No hay categorías abiertas para votación ahora mismo.</p>`;
+    function renderHome(root, errorBanner, pinModal) {
+      const canCreate = canCreateGalas();
+      const legacyCats = getGalaCategories(LEGACY_GALA_ID);
+
+      root.innerHTML = `
+        ${errorBanner}
+        <header class="flex flex-wrap items-center justify-between gap-3 border-b gold-border pb-4">
+          <div>
+            <h1 class="text-2xl font-bold gold-text">Gala Balón de Oro CLC</h1>
+            <p class="text-xs text-zinc-400">${state.myProfile ? esc(state.myProfile.name) + " · " : ""}${esc(state.user.email)}</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button id="devBtn" class="px-3 py-1.5 rounded-lg text-sm bg-zinc-800 border border-zinc-700">Desarrollador</button>
+            <button id="logoutBtn" class="px-3 py-1.5 rounded-lg text-sm bg-zinc-900 border border-zinc-700 text-zinc-300">Salir</button>
+          </div>
+        </header>
+
+        <section class="space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="text-xl font-bold gold-text">Elige una gala</h2>
+            <span class="text-xs text-zinc-400">Cada gala guarda sus propias categorías y votos por separado</span>
+          </div>
+
+          <div class="grid sm:grid-cols-2 gap-4">
+            <div class="bg-zinc-900 border gold-border rounded-2xl p-5 flex flex-col justify-between gap-4">
+              <div>
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs px-2 py-0.5 rounded bg-amber-500/20 text-amber-300">Edición actual</span>
+                  <span class="text-xs text-zinc-400">${legacyCats.length} categorías</span>
+                </div>
+                <h3 class="text-xl font-bold gold-text mt-2">Gala Balón de Oro CLC</h3>
+                <p class="text-xs text-zinc-400 mt-1">Se mantiene intacta sin tocar datos ni nombres existentes.</p>
+              </div>
+              <button data-enter-gala="${LEGACY_GALA_ID}" class="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold py-2.5 rounded-lg text-sm">
+                Entrar a esta gala
+              </button>
+            </div>
+
+            ${state.galas.map(g => {
+              const cats = getGalaCategories(g.id);
+              const creatorName = voterLabel(g.createdBy, g.createdByName);
+              return `
+                <div class="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 flex flex-col justify-between gap-4">
+                  <div>
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="text-xs px-2 py-0.5 rounded bg-zinc-800 text-zinc-300">${esc(g.year || "Edición")}</span>
+                      <span class="text-xs text-zinc-400">${cats.length} categorías</span>
+                    </div>
+                    <h3 class="text-xl font-bold gold-text mt-2">${esc(g.name)}</h3>
+                    <p class="text-xs text-zinc-400 mt-1">Creada por ${esc(creatorName)}</p>
+                  </div>
+                  <button data-enter-gala="${g.id}" class="bg-zinc-800 hover:bg-amber-500 hover:text-zinc-950 font-semibold py-2.5 rounded-lg text-sm transition">
+                    Entrar a la gala
+                  </button>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        </section>
+
+        ${canCreate ? `
+          <section class="bg-zinc-900 border gold-border rounded-2xl p-5 space-y-4">
+            <div>
+              <h3 class="text-lg font-bold gold-text">Crear nueva gala</h3>
+              <p class="text-xs text-zinc-400">Solo tú (quien la crea) podrás editar sus categorías y nominados.</p>
+            </div>
+            <form id="createGalaForm" class="grid md:grid-cols-3 gap-3">
+              <input name="name" required placeholder="Nombre (ej. Gala CLC 2027)" class="bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2" />
+              <input name="year" placeholder="Año o etiqueta (ej. 2027)" class="bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2" />
+              <button class="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold px-4 py-2 rounded-lg">Crear gala</button>
+            </form>
+          </section>
+        ` : `
+          <p class="text-xs text-zinc-500 text-center">No tienes permiso para crear galas nuevas. Pídele a un creador o admin que te habilite en Desarrollador.</p>
+        `}
+
+        ${pinModal}
+      `;
+
+      root.querySelectorAll("[data-enter-gala]").forEach(btn => {
+        btn.onclick = () => {
+          state.activeGalaId = btn.dataset.enterGala;
+          state.screen = "gala";
+          state.tab = "votacion";
+          render();
+        };
+      });
+
+      const createForm = document.getElementById("createGalaForm");
+      if (createForm) {
+        createForm.onsubmit = async (e) => {
+          e.preventDefault();
+          const name = e.target.name.value.trim();
+          const year = e.target.year.value.trim() || String(new Date().getFullYear());
+          try {
+            const ref = await addDoc(collection(db, "galas"), {
+              name,
+              year,
+              createdBy: state.user.uid,
+              createdByName: getMyMemberName() || state.user.email,
+              entregaOpen: false,
+              createdAt: Date.now()
+            });
+            e.target.reset();
+            state.activeGalaId = ref.id;
+            state.screen = "gala";
+            state.tab = "dev";
+            render();
+          } catch (err) {
+            state.appError = "No se pudo crear la gala: " + err.message;
+            render();
+          }
+        };
+      }
+    }
+
+    function renderGala(root, errorBanner, pinModal) {
+      const gala = getActiveGala();
+      if (!gala) {
+        state.screen = "home";
+        renderHome(root, errorBanner, pinModal);
         return;
       }
+
+      const canEdit = canEditActiveGala();
+      const canDevTab = canEdit || state.isAdmin || state.devUnlocked;
+
+      root.innerHTML = `
+        ${errorBanner}
+        <header class="flex flex-wrap items-center justify-between gap-3 border-b gold-border pb-4">
+          <div>
+            <button id="backHome" class="text-xs text-amber-400 hover:underline mb-1">← Volver a galas</button>
+            <h1 class="text-2xl font-bold gold-text">${esc(gala.name)}</h1>
+            <p class="text-xs text-zinc-400">${state.myProfile ? esc(state.myProfile.name) + " · " : ""}${esc(state.user.email)}</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button data-tab="votacion" class="px-3 py-1.5 rounded-lg text-sm ${state.tab === "votacion" ? "bg-amber-500 text-zinc-950 font-semibold" : "bg-zinc-800"}">Votación</button>
+            <button data-tab="entrega" class="px-3 py-1.5 rounded-lg text-sm ${state.tab === "entrega" ? "bg-amber-500 text-zinc-950 font-semibold" : "bg-zinc-800"}">Entrega de premios</button>
+            <button id="devBtn" class="px-3 py-1.5 rounded-lg text-sm ${state.tab === "dev" ? "bg-amber-500 text-zinc-950 font-semibold" : "bg-zinc-800 border border-zinc-700"}">Desarrollador</button>
+            <button id="logoutBtn" class="px-3 py-1.5 rounded-lg text-sm bg-zinc-900 border border-zinc-700 text-zinc-300">Salir</button>
+          </div>
+        </header>
+        <main id="view"></main>
+        ${pinModal}
+      `;
+
+      document.getElementById("backHome").onclick = () => {
+        state.screen = "home";
+        state.presentation = null;
+        render();
+      };
+      root.querySelectorAll("[data-tab]").forEach(btn => {
+        btn.onclick = () => { state.tab = btn.dataset.tab; render(); };
+      });
+
+      const view = document.getElementById("view");
+      if (state.tab === "votacion") renderVotacion(view, gala);
+      if (state.tab === "entrega") renderEntregaTab(view, gala);
+      if (state.tab === "dev") {
+        if (!canDevTab) {
+          view.innerHTML = `<p class="text-zinc-400 text-center py-12">Pulsa Desarrollador e introduce la clave para gestionar.</p>`;
+        } else {
+          renderDev(view, gala, canEdit);
+        }
+      }
+    }
+
+    function renderVotacion(view, gala) {
+      const voteCats = getGalaCategories(gala.id).filter(c => c.phase === "votacion");
+      if (!voteCats.length) {
+        view.innerHTML = `<p class="text-zinc-400 text-center py-12">No hay categorías abiertas para votación en esta gala.</p>`;
+        return;
+      }
+      const galaVotes = getGalaVotes(gala.id);
       view.innerHTML = `<div class="space-y-4">` + voteCats.map(cat => {
         const nominees = normalizeNominees(cat);
-        const myVote = state.votes.find(v => v.catId === cat.id && v.voter === state.user.uid) || {};
+        const myVote = galaVotes.find(v => v.catId === cat.id && v.voter === state.user.uid) || {};
         const opts = nominees.map(n => `<option value="${esc(n.name)}">${esc(n.name)}</option>`).join("");
         return `
           <form data-vote-form="${cat.id}" class="bg-zinc-900 border gold-border rounded-2xl p-5 space-y-4">
@@ -469,7 +723,7 @@
 
       view.querySelectorAll("[data-vote-form]").forEach(form => {
         const catId = form.dataset.voteForm;
-        const myVote = state.votes.find(v => v.catId === catId && v.voter === state.user.uid);
+        const myVote = galaVotes.find(v => v.catId === catId && v.voter === state.user.uid);
         if (myVote && form.p1) {
           form.p1.value = myVote.p1 || "";
           form.p2.value = myVote.p2 || "";
@@ -482,16 +736,26 @@
             alert("Elige 3 candidatos distintos.");
             return;
           }
-          await setDoc(doc(db, "votes", `${catId}_${state.user.uid}`), {
-            catId, voter: state.user.uid, p1: p1.value, p2: p2.value, p3: p3.value
+          const docId = gala.isLegacy
+            ? `${catId}_${state.user.uid}`
+            : `${gala.id}_${catId}_${state.user.uid}`;
+          await setDoc(doc(db, "votes", docId), {
+            galaId: gala.id,
+            catId,
+            voter: state.user.uid,
+            voterName: getMyMemberName() || state.user.email,
+            p1: p1.value,
+            p2: p2.value,
+            p3: p3.value
           });
           alert("Voto guardado.");
         };
       });
     }
 
-    function renderEntregaTab(view) {
-      if (!state.settings.entregaOpen && !state.isAdmin && !state.devUnlocked) {
+    function renderEntregaTab(view, gala) {
+      const isOpen = gala.isLegacy ? !!state.settings?.entregaOpen : !!gala.entregaOpen;
+      if (!isOpen && !canEditActiveGala() && !state.devUnlocked) {
         view.innerHTML = `
           <div class="bg-zinc-900 border gold-border rounded-2xl p-12 text-center space-y-3">
             <p class="text-4xl">🔒</p>
@@ -501,7 +765,7 @@
         `;
         return;
       }
-      const visibleCats = state.categories.filter(c => c.phase !== "oculta");
+      const visibleCats = getGalaCategories(gala.id).filter(c => c.phase !== "oculta");
       if (!visibleCats.length) {
         view.innerHTML = `<p class="text-zinc-400 text-center py-12">No hay premios publicados todavía.</p>`;
         return;
@@ -522,88 +786,148 @@
         </div>
       `;
       view.querySelectorAll("[data-open-pres]").forEach(btn => {
-        btn.onclick = () => { state.presentation = { catId: btn.dataset.openPres, step: "rest" }; render(); };
+        btn.onclick = () => { state.presentation = { galaId: gala.id, catId: btn.dataset.openPres, step: "rest" }; render(); };
       });
     }
 
-    function renderDev(view) {
+    function renderDev(view, gala, canEdit) {
+      const isOpen = gala.isLegacy ? !!state.settings?.entregaOpen : !!gala.entregaOpen;
+      const galaCats = getGalaCategories(gala.id);
+      const creators = Array.isArray(state.settings?.galaCreators) ? state.settings.galaCreators : [];
+
       view.innerHTML = `
         <div class="space-y-6">
           <div class="bg-zinc-900 border gold-border rounded-2xl p-5 flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 class="text-lg font-bold gold-text">Estado de la Entrega de premios</h2>
-              <p class="text-xs text-zinc-400">${state.settings.entregaOpen ? "Ahora mismo ABIERTA para todos." : "Ahora mismo CERRADA (con candado)."}</p>
+              <p class="text-xs text-zinc-400">
+                ${isOpen ? "Ahora mismo ABIERTA para todos." : "Ahora mismo CERRADA (con candado)."}
+                ${!canEdit ? " · Solo lectura (no eres el creador de esta gala)." : ""}
+              </p>
             </div>
-            <button id="toggleEntregaBtn" class="px-4 py-2 rounded-lg font-semibold text-sm ${state.settings.entregaOpen ? "bg-red-900 text-red-200" : "bg-emerald-600 text-white"}">
-              ${state.settings.entregaOpen ? "Cerrar Entrega" : "Abrir Entrega de premios"}
-            </button>
+            ${canEdit ? `
+              <button id="toggleEntregaBtn" class="px-4 py-2 rounded-lg font-semibold text-sm ${isOpen ? "bg-red-900 text-red-200" : "bg-emerald-600 text-white"}">
+                ${isOpen ? "Cerrar Entrega" : "Abrir Entrega de premios"}
+              </button>
+            ` : ""}
           </div>
 
-          <form id="newCatForm" class="bg-zinc-900 border gold-border rounded-2xl p-5 grid md:grid-cols-3 gap-3">
-            <input name="name" required placeholder="Nombre de la categoría" class="bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2" />
-            <input name="desc" placeholder="Descripción (opcional)" class="bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2" />
-            <button class="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold px-4 py-2 rounded-lg">Crear categoría</button>
-          </form>
+          ${canEdit ? `
+            <form id="newCatForm" class="bg-zinc-900 border gold-border rounded-2xl p-5 grid md:grid-cols-3 gap-3">
+              <input name="name" required placeholder="Nombre de la categoría" class="bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2" />
+              <input name="desc" placeholder="Descripción (opcional)" class="bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2" />
+              <button class="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold px-4 py-2 rounded-lg">Crear categoría</button>
+            </form>
+          ` : ""}
 
-          ${state.categories.map(cat => {
+          ${galaCats.map(cat => {
             const nominees = normalizeNominees(cat);
+            const catVotes = getGalaVotes(gala.id, cat.id);
             return `
               <div class="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 space-y-4">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 class="text-lg font-bold gold-text">${esc(cat.name)}</h3>
-                    <p class="text-xs text-zinc-400">${nominees.length} nominados · ${state.votes.filter(v => v.catId === cat.id).length} votos registrados</p>
+                    <p class="text-xs text-zinc-400">${nominees.length} nominados · ${catVotes.length} votos registrados</p>
                   </div>
                   <div class="flex flex-wrap items-center gap-2">
-                    <select data-phase="${cat.id}" class="bg-zinc-950 border border-zinc-700 rounded-lg px-2 py-1.5 text-sm">
-                      <option value="votacion" ${cat.phase === "votacion" ? "selected" : ""}>Votación abierta</option>
-                      <option value="cerrada" ${cat.phase === "cerrada" ? "selected" : ""}>Votación cerrada</option>
-                      <option value="oculta" ${cat.phase === "oculta" ? "selected" : ""}>Oculta</option>
-                    </select>
+                    ${canEdit ? `
+                      <select data-phase="${cat.id}" class="bg-zinc-950 border border-zinc-700 rounded-lg px-2 py-1.5 text-sm">
+                        <option value="votacion" ${cat.phase === "votacion" ? "selected" : ""}>Votación abierta</option>
+                        <option value="cerrada" ${cat.phase === "cerrada" ? "selected" : ""}>Votación cerrada</option>
+                        <option value="oculta" ${cat.phase === "oculta" ? "selected" : ""}>Oculta</option>
+                      </select>
+                    ` : ""}
                     <button data-entrega="${cat.id}" class="bg-amber-500 text-zinc-950 font-semibold px-3 py-1.5 rounded-lg text-sm">Lanzar Entrega</button>
-                    <button data-del-cat="${cat.id}" class="bg-red-950 text-red-300 border border-red-800 px-3 py-1.5 rounded-lg text-sm">Borrar</button>
+                    ${canEdit ? `
+                      <button data-del-cat="${cat.id}" class="bg-red-950 text-red-300 border border-red-800 px-3 py-1.5 rounded-lg text-sm">Borrar</button>
+                    ` : ""}
                   </div>
                 </div>
 
-                <form data-add-nom="${cat.id}" class="flex flex-wrap gap-2">
-                  <input name="name" required placeholder="Añadir candidato" class="bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-1.5 text-sm" />
-                  <input name="reason" placeholder="Motivo (opcional)" class="bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-1.5 text-sm" />
-                  <button class="bg-zinc-800 hover:bg-zinc-700 px-3 py-1.5 rounded-lg text-sm">Añadir</button>
-                </form>
+                ${canEdit ? `
+                  <form data-add-nom="${cat.id}" class="flex flex-wrap gap-2">
+                    <input name="name" required placeholder="Añadir candidato" class="bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-1.5 text-sm" />
+                    <input name="reason" placeholder="Motivo (opcional)" class="bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-1.5 text-sm" />
+                    <button class="bg-zinc-800 hover:bg-zinc-700 px-3 py-1.5 rounded-lg text-sm">Añadir</button>
+                  </form>
+                ` : ""}
 
                 <div class="flex flex-wrap gap-2">
                   ${nominees.map(n => `
                     <span class="inline-flex items-center gap-2 bg-zinc-950 border border-zinc-800 rounded-full px-3 py-1 text-xs">
                       <strong>${esc(n.name)}</strong>${n.reason ? `<span class="text-zinc-400">· ${esc(n.reason)}</span>` : ""}
-                      <button data-del-nom="${cat.id}|${n.id}" class="text-red-400 hover:text-red-200">✕</button>
+                      ${canEdit ? `<button data-del-nom="${cat.id}|${n.id}" class="text-red-400 hover:text-red-200">✕</button>` : ""}
                     </span>
                   `).join("")}
                 </div>
+
+                <details class="bg-zinc-950/80 border border-zinc-800 rounded-xl p-3">
+                  <summary class="text-xs font-semibold text-amber-300 cursor-pointer">Ver quién ha votado (${catVotes.length})</summary>
+                  <div class="mt-2 space-y-1.5 text-xs text-zinc-300">
+                    ${catVotes.length ? catVotes.map(v => `
+                      <div class="flex flex-wrap justify-between gap-2 border-b border-zinc-900 pb-1">
+                        <strong class="text-white">${esc(voterLabel(v.voter, v.voterName))}</strong>
+                        <span>1º ${esc(v.p1)} (4) · 2º ${esc(v.p2)} (2) · 3º ${esc(v.p3)} (1)</span>
+                      </div>
+                    `).join("") : `<p class="text-zinc-500">Nadie ha votado aún en esta categoría.</p>`}
+                  </div>
+                </details>
               </div>
             `;
           }).join("")}
+
+          <div class="bg-zinc-900 border gold-border rounded-2xl p-5 space-y-3">
+            <div>
+              <h3 class="text-lg font-bold gold-text">Permisos para crear nuevas galas</h3>
+              <p class="text-xs text-zinc-400">Elige quién más de los 18 puede crear galas futuras (quien cree una gala será el único que pueda editarla).</p>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2">
+              ${MEMBERS.map(m => {
+                const active = creators.some(c => String(c).toLowerCase() === m.toLowerCase());
+                return `
+                  <button data-creator="${esc(m)}" class="px-2.5 py-1.5 rounded-lg text-xs border ${active ? "bg-amber-500 text-zinc-950 border-amber-400 font-semibold" : "bg-zinc-950 text-zinc-300 border-zinc-800"}">
+                    ${esc(m)}
+                  </button>
+                `;
+              }).join("")}
+            </div>
+          </div>
         </div>
       `;
 
-      document.getElementById("toggleEntregaBtn").onclick = () => {
-        setDoc(doc(db, "settings", "global"), { entregaOpen: !state.settings.entregaOpen }, { merge: true });
-      };
-      document.getElementById("newCatForm").onsubmit = async (e) => {
-        e.preventDefault();
-        await addDoc(collection(db, "categories"), {
-          name: e.target.name.value.trim(),
-          desc: e.target.desc.value.trim(),
-          phase: "votacion",
-          nominees: [],
-          createdAt: Date.now()
-        });
-        e.target.reset();
-      };
+      const toggleBtn = document.getElementById("toggleEntregaBtn");
+      if (toggleBtn) {
+        toggleBtn.onclick = async () => {
+          if (gala.isLegacy) {
+            await setDoc(doc(db, "settings", "global"), { entregaOpen: !state.settings.entregaOpen }, { merge: true });
+          } else {
+            await setDoc(doc(db, "galas", gala.id), { entregaOpen: !gala.entregaOpen }, { merge: true });
+          }
+        };
+      }
+
+      const newCatForm = document.getElementById("newCatForm");
+      if (newCatForm) {
+        newCatForm.onsubmit = async (e) => {
+          e.preventDefault();
+          await addDoc(collection(db, "categories"), {
+            galaId: gala.id,
+            name: e.target.name.value.trim(),
+            desc: e.target.desc.value.trim(),
+            phase: "votacion",
+            nominees: [],
+            createdAt: Date.now()
+          });
+          e.target.reset();
+        };
+      }
+
       view.querySelectorAll("[data-phase]").forEach(sel => {
         sel.onchange = () => setDoc(doc(db, "categories", sel.dataset.phase), { phase: sel.value }, { merge: true });
       });
       view.querySelectorAll("[data-entrega]").forEach(btn => {
-        btn.onclick = () => { state.presentation = { catId: btn.dataset.entrega, step: "rest" }; render(); };
+        btn.onclick = () => { state.presentation = { galaId: gala.id, catId: btn.dataset.entrega, step: "rest" }; render(); };
       });
       view.querySelectorAll("[data-del-cat]").forEach(btn => {
         btn.onclick = () => deleteDoc(doc(db, "categories", btn.dataset.delCat));
@@ -630,15 +954,28 @@
           await setDoc(doc(db, "categories", catId), { nominees }, { merge: true });
         };
       });
+
+      view.querySelectorAll("[data-creator]").forEach(btn => {
+        btn.onclick = async () => {
+          const member = btn.dataset.creator;
+          const current = Array.isArray(state.settings?.galaCreators) ? [...state.settings.galaCreators] : [];
+          const idx = current.findIndex(c => String(c).toLowerCase() === member.toLowerCase());
+          if (idx >= 0) current.splice(idx, 1);
+          else current.push(member);
+          await setDoc(doc(db, "settings", "global"), { galaCreators: current }, { merge: true });
+        };
+      });
     }
 
     function renderPresentation(root) {
+      const galaId = state.presentation.galaId || state.activeGalaId || LEGACY_GALA_ID;
       const cat = state.categories.find(c => c.id === state.presentation.catId);
       if (!cat) { state.presentation = null; render(); return; }
-      const ranking = computeRanking(cat);
+      const ranking = computeRanking(cat, galaId);
       const rest = ranking.slice(3).reverse();
       const top3 = ranking.slice(0, 3);
       const [first, second, third] = ranking;
+      const catVotes = getGalaVotes(galaId, cat.id);
 
       root.innerHTML = `
         <div class="bg-zinc-900 border gold-border rounded-3xl p-6 md:p-10 space-y-6 text-center">
@@ -694,13 +1031,33 @@
           ` : ""}
 
           ${state.presentation.step === "winner" ? `
-            <div class="py-4 space-y-4">
-              <div>
+            <div class="py-2 space-y-6">
+              <div class="space-y-2">
                 <p class="text-sm uppercase tracking-widest text-amber-300">🏆 Ganador</p>
-                <p class="text-5xl font-extrabold gold-text mt-1">${first ? esc(first.name) : "Sin votos"}</p>
-                ${first ? `<p class="text-zinc-400 mt-1">${first.pts} puntos</p>` : ""}
+                <p class="text-5xl font-extrabold gold-text">${first ? esc(first.name) : "Sin votos"}</p>
+                ${first ? `<p class="text-zinc-400">${first.pts} puntos</p>` : ""}
+                ${second ? `<p class="text-sm text-zinc-300">🥈 2º puesto: <strong>${esc(second.name)}</strong> (${second.pts} pts)</p>` : ""}
               </div>
-              ${second ? `<p class="text-sm text-zinc-300">🥈 2º puesto: <strong>${esc(second.name)}</strong> (${second.pts} pts)</p>` : ""}
+
+              <div class="max-w-xl mx-auto text-left bg-zinc-950 border border-zinc-800 rounded-2xl p-4 space-y-2">
+                <h3 class="text-sm font-bold gold-text text-center">Clasificación completa</h3>
+                ${ranking.map((r, idx) => `
+                  <div class="flex items-center justify-between text-sm border-b border-zinc-900 last:border-0 py-1.5">
+                    <span><strong>${idx + 1}º</strong> · ${esc(r.name)}</span>
+                    <span class="text-zinc-300"><strong>${r.pts} pts</strong> <span class="text-xs text-zinc-500">(${r.firsts} primeros · ${r.mentions} votos)</span></span>
+                  </div>
+                `).join("")}
+              </div>
+
+              <div class="max-w-xl mx-auto text-left bg-zinc-950 border border-zinc-800 rounded-2xl p-4 space-y-2">
+                <h3 class="text-sm font-bold text-zinc-200 text-center">Desglose de votos (${catVotes.length})</h3>
+                ${catVotes.length ? catVotes.map(v => `
+                  <div class="flex flex-wrap justify-between gap-2 text-xs text-zinc-300 border-b border-zinc-900 last:border-0 py-1">
+                    <strong class="text-white">${esc(voterLabel(v.voter, v.voterName))}</strong>
+                    <span>1º ${esc(v.p1)} · 2º ${esc(v.p2)} · 3º ${esc(v.p3)}</span>
+                  </div>
+                `).join("") : `<p class="text-xs text-zinc-500 text-center">Sin votos registrados.</p>`}
+              </div>
             </div>
           ` : ""}
         </div>
@@ -735,11 +1092,14 @@
         state.profileChecked = true;
       } else {
         stopListeners();
+        state.galas = [];
         state.categories = [];
         state.votes = [];
         state.profiles = [];
         state.devUnlocked = false;
         state.presentation = null;
+        state.screen = "home";
+        state.activeGalaId = null;
         state.profileChecked = true;
       }
       render();
