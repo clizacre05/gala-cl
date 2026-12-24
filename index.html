@@ -70,7 +70,7 @@
       profileChecked: false,
       isAdmin: false,
       devUnlocked: false,
-      screen: "home", // home | gala
+      screen: "home", // home | winners | gala
       activeGalaId: null,
       tab: "votacion", // votacion | entrega | dev
       galas: [],
@@ -200,6 +200,57 @@
       return [text.trim()];
     }
 
+    function computeRanking(cat, galaId) {
+      const scores = new Map();
+      const firsts = new Map();
+      const seconds = new Map();
+      const thirds = new Map();
+      const votesCount = new Map();
+
+      normalizeNominees(cat).forEach(n => {
+        scores.set(n.name, 0);
+        firsts.set(n.name, 0);
+        seconds.set(n.name, 0);
+        thirds.set(n.name, 0);
+        votesCount.set(n.name, 0);
+      });
+
+      getGalaVotes(galaId, cat.id).forEach(v => {
+        if (v.p1) {
+          scores.set(v.p1, (scores.get(v.p1) || 0) + 4);
+          firsts.set(v.p1, (firsts.get(v.p1) || 0) + 1);
+          votesCount.set(v.p1, (votesCount.get(v.p1) || 0) + 1);
+        }
+        if (v.p2) {
+          scores.set(v.p2, (scores.get(v.p2) || 0) + 2);
+          seconds.set(v.p2, (seconds.get(v.p2) || 0) + 1);
+          votesCount.set(v.p2, (votesCount.get(v.p2) || 0) + 1);
+        }
+        if (v.p3) {
+          scores.set(v.p3, (scores.get(v.p3) || 0) + 1);
+          thirds.set(v.p3, (thirds.get(v.p3) || 0) + 1);
+          votesCount.set(v.p3, (votesCount.get(v.p3) || 0) + 1);
+        }
+      });
+
+      return [...scores.entries()]
+        .map(([name, pts]) => ({
+          name,
+          pts,
+          firsts: firsts.get(name) || 0,
+          seconds: seconds.get(name) || 0,
+          thirds: thirds.get(name) || 0,
+          mentions: votesCount.get(name) || 0
+        }))
+        .sort((a, b) =>
+          b.pts - a.pts ||
+          b.firsts - a.firsts ||
+          b.seconds - a.seconds ||
+          b.thirds - a.thirds ||
+          a.name.localeCompare(b.name)
+        );
+    }
+
     function getCategoryWinners(cat, galaId) {
       if (Array.isArray(cat.manualWinners) && cat.manualWinners.length) {
         return cat.manualWinners.map(w => String(w).trim()).filter(Boolean);
@@ -207,8 +258,15 @@
       const ranking = computeRanking(cat, galaId);
       const votesCount = getGalaVotes(galaId, cat.id).length;
       if (!ranking.length || votesCount === 0) return [];
-      const topPts = ranking[0].pts;
-      const tiedTop = ranking.filter(r => r.pts === topPts);
+
+      const top = ranking[0];
+      const tiedTop = ranking.filter(r =>
+        r.pts === top.pts &&
+        r.firsts === top.firsts &&
+        r.seconds === top.seconds &&
+        r.thirds === top.thirds
+      );
+
       const recipients = [];
       for (const r of tiedTop) {
         for (const person of extractMembersFromLabel(r.name)) {
@@ -306,40 +364,6 @@
           (err) => { state.appError = "Ajustes: " + err.message; render(); }
         )
       ];
-    }
-
-    function computeRanking(cat, galaId) {
-      const scores = new Map();
-      const firsts = new Map();
-      const votesCount = new Map();
-      normalizeNominees(cat).forEach(n => {
-        scores.set(n.name, 0);
-        firsts.set(n.name, 0);
-        votesCount.set(n.name, 0);
-      });
-      getGalaVotes(galaId, cat.id).forEach(v => {
-        if (v.p1) {
-          scores.set(v.p1, (scores.get(v.p1) || 0) + 4);
-          firsts.set(v.p1, (firsts.get(v.p1) || 0) + 1);
-          votesCount.set(v.p1, (votesCount.get(v.p1) || 0) + 1);
-        }
-        if (v.p2) {
-          scores.set(v.p2, (scores.get(v.p2) || 0) + 2);
-          votesCount.set(v.p2, (votesCount.get(v.p2) || 0) + 1);
-        }
-        if (v.p3) {
-          scores.set(v.p3, (scores.get(v.p3) || 0) + 1);
-          votesCount.set(v.p3, (votesCount.get(v.p3) || 0) + 1);
-        }
-      });
-      return [...scores.entries()]
-        .map(([name, pts]) => ({
-          name,
-          pts,
-          firsts: firsts.get(name) || 0,
-          mentions: votesCount.get(name) || 0
-        }))
-        .sort((a, b) => b.pts - a.pts || b.firsts - a.firsts || a.name.localeCompare(b.name));
     }
 
     function render() {
@@ -503,6 +527,8 @@
 
         if (state.screen === "home") {
           renderHome(root, errorBanner, pinModal);
+        } else if (state.screen === "winners") {
+          renderWinnersPage(root, errorBanner, pinModal);
         } else {
           renderGala(root, errorBanner, pinModal);
         }
@@ -555,7 +581,6 @@
     function renderHome(root, errorBanner, pinModal) {
       const canCreate = canCreateGalas();
       const legacyCats = getGalaCategories(LEGACY_GALA_ID);
-      const leaderboard = computeWinnersLeaderboard();
 
       root.innerHTML = `
         ${errorBanner}
@@ -565,34 +590,13 @@
             <p class="text-xs text-zinc-400">${state.myProfile ? esc(state.myProfile.name) + " · " : ""}${esc(state.user.email)}</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
+            <button id="openWinnersBtn" class="px-3 py-1.5 rounded-lg text-sm bg-amber-500/15 text-amber-300 border gold-border font-semibold hover:bg-amber-500/25">
+              🏆 Mayores ganadores
+            </button>
             <button id="devBtn" class="px-3 py-1.5 rounded-lg text-sm bg-zinc-800 border border-zinc-700">Desarrollador</button>
             <button id="logoutBtn" class="px-3 py-1.5 rounded-lg text-sm bg-zinc-900 border border-zinc-700 text-zinc-300">Salir</button>
           </div>
         </header>
-
-        <section class="bg-zinc-900 border gold-border rounded-2xl p-5 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <h2 class="text-lg font-bold gold-text">🏆 Mayores ganadores</h2>
-            <span class="text-xs text-zinc-400">Premios compartidos (ej. "Choorly y Litos") suman +1 a cada uno</span>
-          </div>
-          ${leaderboard.length ? `
-            <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              ${leaderboard.map((entry, idx) => `
-                <div class="bg-zinc-950 border border-zinc-800 rounded-xl p-3 flex items-start justify-between gap-3">
-                  <div>
-                    <p class="text-sm font-bold text-white">${idx + 1}º · ${esc(entry.name)}</p>
-                    <p class="text-[11px] text-zinc-400 mt-0.5">${esc(entry.awards.join(", "))}</p>
-                  </div>
-                  <span class="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-xs font-bold shrink-0">
-                    ${entry.wins} ${entry.wins === 1 ? "premio" : "premios"}
-                  </span>
-                </div>
-              `).join("")}
-            </div>
-          ` : `
-            <p class="text-xs text-zinc-400">Aún no hay ganadores registrados en las galas.</p>
-          `}
-        </section>
 
         <section class="space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -656,6 +660,11 @@
         ${pinModal}
       `;
 
+      document.getElementById("openWinnersBtn").onclick = () => {
+        state.screen = "winners";
+        render();
+      };
+
       root.querySelectorAll("[data-enter-gala]").forEach(btn => {
         btn.onclick = () => {
           state.activeGalaId = btn.dataset.enterGala;
@@ -691,6 +700,49 @@
           }
         };
       }
+    }
+
+    function renderWinnersPage(root, errorBanner, pinModal) {
+      const leaderboard = computeWinnersLeaderboard();
+      root.innerHTML = `
+        ${errorBanner}
+        <header class="flex flex-wrap items-center justify-between gap-3 border-b gold-border pb-4">
+          <div>
+            <button id="backFromWinners" class="text-xs text-amber-400 hover:underline mb-1">← Volver a galas</button>
+            <h1 class="text-2xl font-bold gold-text">🏆 Mayores ganadores</h1>
+            <p class="text-xs text-zinc-400">Desempate por 1º puesto, luego 2º y luego 3º. Premios compartidos suman +1 a cada uno.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button id="devBtn" class="px-3 py-1.5 rounded-lg text-sm bg-zinc-800 border border-zinc-700">Desarrollador</button>
+            <button id="logoutBtn" class="px-3 py-1.5 rounded-lg text-sm bg-zinc-900 border border-zinc-700 text-zinc-300">Salir</button>
+          </div>
+        </header>
+
+        <section class="bg-zinc-900 border gold-border rounded-2xl p-5">
+          ${leaderboard.length ? `
+            <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              ${leaderboard.map((entry, idx) => `
+                <div class="bg-zinc-950 border border-zinc-800 rounded-xl p-4 flex items-start justify-between gap-3">
+                  <div>
+                    <p class="text-sm font-bold text-white">${idx + 1}º · ${esc(entry.name)}</p>
+                    <p class="text-xs text-zinc-400 mt-1">${esc(entry.awards.join(", "))}</p>
+                  </div>
+                  <span class="px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-xs font-bold shrink-0">
+                    ${entry.wins} ${entry.wins === 1 ? "premio" : "premios"}
+                  </span>
+                </div>
+              `).join("")}
+            </div>
+          ` : `
+            <p class="text-sm text-zinc-400 text-center py-8">Aún no hay ganadores registrados en las galas.</p>
+          `}
+        </section>
+        ${pinModal}
+      `;
+      document.getElementById("backFromWinners").onclick = () => {
+        state.screen = "home";
+        render();
+      };
     }
 
     function renderGala(root, errorBanner, pinModal) {
@@ -867,26 +919,20 @@
                 <h3 class="text-xl font-bold gold-text">${esc(cat.name)}</h3>
                 ${cat.desc ? `<p class="text-xs text-zinc-400 mt-1">${esc(cat.desc)}</p>` : ""}
               </div>
-              <div class="grid grid-cols-2 gap-2">
-                <button data-open-pres="${cat.id}" data-mode="step" class="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold py-2 rounded-lg text-sm">
-                  Paso a paso
-                </button>
-                <button data-open-pres="${cat.id}" data-mode="all" class="bg-zinc-800 hover:bg-zinc-700 text-amber-300 border gold-border font-semibold py-2 rounded-lg text-sm">
-                  Todo de seguido
-                </button>
-              </div>
+              <button data-open-pres="${cat.id}" class="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold py-2 rounded-lg text-sm">
+                Ver entrega
+              </button>
             </div>
           `).join("")}
         </div>
       `;
       view.querySelectorAll("[data-open-pres]").forEach(btn => {
         btn.onclick = () => {
-          const mode = btn.dataset.mode || "step";
           state.presentation = {
             galaId: gala.id,
             catId: btn.dataset.openPres,
-            step: mode === "all" ? "winner" : "rest",
-            mode
+            step: "rest",
+            mode: "step"
           };
           render();
         };
@@ -945,8 +991,7 @@
                         <option value="oculta" ${cat.phase === "oculta" ? "selected" : ""}>Oculta</option>
                       </select>
                     ` : ""}
-                    <button data-entrega="${cat.id}" data-mode="step" class="bg-amber-500 text-zinc-950 font-semibold px-3 py-1.5 rounded-lg text-sm">Entrega</button>
-                    <button data-entrega="${cat.id}" data-mode="all" class="bg-zinc-800 text-amber-300 border gold-border font-semibold px-3 py-1.5 rounded-lg text-sm">Todo de seguido</button>
+                    <button data-entrega="${cat.id}" class="bg-amber-500 text-zinc-950 font-semibold px-3 py-1.5 rounded-lg text-sm">Lanzar Entrega</button>
                     ${canEdit ? `
                       <button data-del-cat="${cat.id}" class="bg-red-950 text-red-300 border border-red-800 px-3 py-1.5 rounded-lg text-sm">Borrar</button>
                     ` : ""}
@@ -1043,12 +1088,11 @@
       });
       view.querySelectorAll("[data-entrega]").forEach(btn => {
         btn.onclick = () => {
-          const mode = btn.dataset.mode || "step";
           state.presentation = {
             galaId: gala.id,
             catId: btn.dataset.entrega,
-            step: mode === "all" ? "winner" : "rest",
-            mode
+            step: "rest",
+            mode: "step"
           };
           render();
         };
@@ -1104,8 +1148,12 @@
 
     function renderPresentation(root) {
       const galaId = state.presentation.galaId || state.activeGalaId || LEGACY_GALA_ID;
-      const cat = state.categories.find(c => c.id === state.presentation.catId);
+      const galaCats = getGalaCategories(galaId).filter(c => c.phase !== "oculta");
+      const currentIdx = galaCats.findIndex(c => c.id === state.presentation.catId);
+      const cat = currentIdx >= 0 ? galaCats[currentIdx] : state.categories.find(c => c.id === state.presentation.catId);
       if (!cat) { state.presentation = null; render(); return; }
+      const nextCat = currentIdx >= 0 && currentIdx + 1 < galaCats.length ? galaCats[currentIdx + 1] : null;
+
       const ranking = computeRanking(cat, galaId);
       const rest = ranking.slice(3).reverse();
       const top3 = ranking.slice(0, 3);
@@ -1191,15 +1239,29 @@
                 `).join("")}
               </div>
 
-              <div class="max-w-xl mx-auto text-left bg-zinc-950 border border-zinc-800 rounded-2xl p-4 space-y-2">
-                <h3 class="text-sm font-bold text-zinc-200 text-center">Desglose de votos (${catVotes.length})</h3>
-                ${catVotes.length ? catVotes.map(v => `
-                  <div class="flex flex-wrap justify-between gap-2 text-xs text-zinc-300 border-b border-zinc-900 last:border-0 py-1">
-                    <strong class="text-white">${esc(voterLabel(v.voter, v.voterName))}</strong>
-                    <span>1º ${esc(v.p1)} · 2º ${esc(v.p2)} · 3º ${esc(v.p3)}</span>
-                  </div>
-                `).join("") : `<p class="text-xs text-zinc-500 text-center">Sin votos registrados.</p>`}
+              <div class="flex flex-wrap justify-center gap-3 pt-1">
+                ${nextCat ? `
+                  <button id="nextAwardBtn" class="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold px-6 py-2.5 rounded-xl text-sm">
+                    Siguiente premio: ${esc(nextCat.name)} →
+                  </button>
+                ` : `
+                  <button id="finishGalaBtn" class="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold px-6 py-2.5 rounded-xl text-sm">
+                    Terminar entrega
+                  </button>
+                `}
               </div>
+
+              <details class="max-w-xl mx-auto text-left bg-zinc-950/70 border border-zinc-800 rounded-2xl p-4">
+                <summary class="text-xs font-semibold text-zinc-400 cursor-pointer">Ver desglose de votos (${catVotes.length})</summary>
+                <div class="mt-2 space-y-1.5 text-xs text-zinc-300">
+                  ${catVotes.length ? catVotes.map(v => `
+                    <div class="flex flex-wrap justify-between gap-2 border-b border-zinc-900 last:border-0 py-1">
+                      <strong class="text-white">${esc(voterLabel(v.voter, v.voterName))}</strong>
+                      <span>1º ${esc(v.p1)} · 2º ${esc(v.p2)} · 3º ${esc(v.p3)}</span>
+                    </div>
+                  `).join("") : `<p class="text-zinc-500 text-center">Sin votos registrados.</p>`}
+                </div>
+              </details>
             </div>
           ` : ""}
         </div>
@@ -1222,6 +1284,22 @@
           state.presentation.step = order[order.indexOf(state.presentation.step) + 1];
           render();
         };
+      }
+      const nextAwardBtn = document.getElementById("nextAwardBtn");
+      if (nextAwardBtn && nextCat) {
+        nextAwardBtn.onclick = () => {
+          state.presentation = {
+            galaId,
+            catId: nextCat.id,
+            step: "rest",
+            mode: "step"
+          };
+          render();
+        };
+      }
+      const finishGalaBtn = document.getElementById("finishGalaBtn");
+      if (finishGalaBtn) {
+        finishGalaBtn.onclick = () => { state.presentation = null; render(); };
       }
     }
 
